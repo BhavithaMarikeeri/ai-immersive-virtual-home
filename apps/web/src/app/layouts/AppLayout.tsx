@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui';
+import { AiChatDrawer } from '@/features/ai/AiChatDrawer';
 import { playClick } from '@/lib/sound';
 import { useAuthStore } from '@/store/authStore';
 import { useUiStore } from '@/store/uiStore';
@@ -209,6 +210,7 @@ export function AppLayout({ minimal = false }: { minimal?: boolean }) {
       <main className="flex-1 flex flex-col">
         <Outlet />
       </main>
+      {!minimal && <AiChatDrawer />}
     </div>
   );
 }
