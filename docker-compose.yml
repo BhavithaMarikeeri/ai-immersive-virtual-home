@@ -1,0 +1,38 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: 4000
+      MONGODB_URI: mongodb://mongo:27017/ai_future_home
+      CLIENT_ORIGIN: http://localhost:5173,http://localhost:8080
+      JWT_ACCESS_SECRET: change-this-access-secret-in-prod
+      JWT_REFRESH_SECRET: change-this-refresh-secret-in-prod
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+    depends_on:
+      - mongo
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  mongo_data:

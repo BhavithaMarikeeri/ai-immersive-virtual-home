@@ -1,0 +1,8 @@
+{
+  "buildCommand": "npm run build -w @aih/web",
+  "outputDirectory": "apps/web/dist",
+  "installCommand": "npm install",
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
