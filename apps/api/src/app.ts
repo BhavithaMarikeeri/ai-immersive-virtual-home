@@ -1,0 +1,614 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import morgan from 'morgan';
+import rateLimit from 'express-rate-limit';
+import multer from 'multer';
+import path from 'node:path';
+import { mkdirSync } from 'node:fs';
+import swaggerUi from 'swagger-ui-express';
+import {
+  CATALOG,
+  COST_RATES,
+  analyseSun,
+  catalogBySku,
+  filterCatalog,
+  forgotSchema,
+  generateInputSchema,
+  loginSchema,
+  polygonArea,
+  prefsSchema,
+  projectPatchSchema,
+  registerSchema,
+  resetSchema,
+  type PlanDocument,
+  type ProjectRecord,
+  type Role,
+  type UserPublic,
+} from '@aih/shared';
+import { config, resolveFromApi } from './config';
+import { store, type Store } from './db';
+import { HttpError, errorHandler, requestId } from './http';
+import { clearAuthCookies, hashPassword, randomToken, readToken, setAuthCookies, sha256, signAccess, signRefresh, verifyPassword } from './auth';
+import { aiAccessibility, aiAnalyse, aiChat, aiFurnish, aiGeneratePlan, aiPalette, offlineBadge } from './ai';
+import { buildDesignPdf } from './pdf';
+import { openApi } from './swagger';
+import { log } from './log';
+
+type UserRow = {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: Role;
+  prefs: UserPublic['prefs'];
+  createdAt: string;
+  failedLogins: number;
+  lockedUntil?: string;
+  resetTokenHash?: string;
+  resetExpires?: string;
+};
+
+type ProjectRow = ProjectRecord;
+
+const defaultPrefs: UserPublic['prefs'] = {
+  lang: 'en',
+  theme: 'dark',
+  units: 'metric',
+  reducedMotion: false,
+  graphics: 'medium',
+};
+
+function publicUser(user: UserRow): UserPublic {
+  return { id: user.id, name: user.name, email: user.email, role: user.role, prefs: user.prefs, createdAt: user.createdAt };
+}
+
+async function syncNormalized(db: Store, project: ProjectRow): Promise<void> {
+  await db.removeWhere('floorplans', (row) => row.projectId === project.id);
+  await db.removeWhere('rooms', (row) => row.projectId === project.id);
+  await db.removeWhere('furniture', (row) => row.projectId === project.id);
+  const planId = project.plan.id;
+  await db.insert('floorplans', {
+    id: planId,
+    projectId: project.id,
+    layout_data: project.plan,
+    dimensions: { w: project.plan.plot.width, h: project.plan.plot.depth, floors: project.plan.floors.length },
+    version: project.versions.length + 1,
+  });
+  for (const room of project.plan.rooms) {
+    await db.insert('rooms', {
+      id: room.id,
+      planId,
+      projectId: project.id,
+      room_name: room.name,
+      room_type: room.type,
+      area: polygonArea(room.polygon),
+      polygon: room.polygon,
+      floorLevel: room.floor,
+      materials: room.materials,
+    });
+  }
+  for (const item of project.plan.furniture) {
+    await db.insert('furniture', {
+      id: item.id,
+      roomId: item.roomId ?? '',
+      projectId: project.id,
+      catalogId: item.catalogId,
+      name: item.name,
+      category: item.category,
+      dimensions: item.dimensions,
+      position: item.position,
+      rotation: item.rotation,
+      scale: item.scale,
+      material: item.material,
+      price: item.price,
+    });
+  }
+}
+
+function stripProject(project: ProjectRow, full = true) {
+  if (full) return project;
+  const { plan: _plan, versions: _versions, ...rest } = project;
+  return { ...rest, roomCount: project.plan.rooms.length };
+}
+
+export function createApp(db: Store = store) {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(requestId);
+  app.use(helmet({ contentSecurityPolicy: false }));
+  app.use(cors({ origin: config.clientOrigin.split(',').map((s) => s.trim()), credentials: true }));
+  app.use(compression());
+  app.use(cookieParser());
+  app.use(express.json({ limit: '25mb' }));
+  if (!config.isTest) app.use(morgan('dev'));
+
+  const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHeaders: true, legacyHeaders: false });
+  const aiLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false });
+  if (!config.isTest) {
+    app.use('/api/v1/auth', authLimit);
+    app.use('/api/v1/ai', aiLimit);
+  }
+
+  const uploadDir = resolveFromApi('uploads');
+  mkdirSync(uploadDir, { recursive: true });
+  const upload = multer({
+    dest: uploadDir,
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const ok = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(file.mimetype);
+      cb(ok ? null : new HttpError(400, 'Unsupported file type', 'UPLOAD'), ok);
+    },
+  });
+  app.use('/uploads', express.static(uploadDir));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, db: db.mode, ai: offlineBadge() ? 'offline' : 'groq', time: new Date().toISOString() });
+  });
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApi));
+
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const header = req.get('x-requested-with');
+      const bearer = req.get('authorization');
+      if (!bearer && header !== 'XMLHttpRequest') {
+        next(new HttpError(403, 'Missing X-Requested-With', 'CSRF'));
+        return;
+      }
+    }
+    next();
+  });
+
+  async function userFrom(req: Request): Promise<UserRow | null> {
+    const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '');
+    const token = bearer || req.cookies?.access_token;
+    if (!token) return null;
+    const payload = readToken(token, config.accessSecret);
+    if (!payload?.sub) return null;
+    return db.find<UserRow>('users', (u) => u.id === payload.sub);
+  }
+
+  function requireUser(roles?: Role[]) {
+    return async (req: Request, _res: Response, next: NextFunction) => {
+      const user = await userFrom(req);
+      if (!user) return next(new HttpError(401, 'Login required', 'AUTH'));
+      if (roles && !roles.includes(user.role)) return next(new HttpError(403, 'Forbidden', 'ROLE'));
+      (req as Request & { user: UserRow }).user = user;
+      next();
+    };
+  }
+
+  function current(req: Request): UserRow {
+    return (req as Request & { user: UserRow }).user;
+  }
+
+  router.post('/auth/register', async (req, res, next) => {
+    try {
+      const body = registerSchema.parse(req.body);
+      const email = body.email.toLowerCase();
+      const existing = await db.find<UserRow>('users', (u) => u.email === email);
+      if (existing) throw new HttpError(409, 'Email already registered', 'EMAIL');
+      const user: UserRow = {
+        id: randomToken().slice(0, 16),
+        name: body.name,
+        email,
+        passwordHash: await hashPassword(body.password),
+        role: 'user',
+        prefs: defaultPrefs,
+        createdAt: new Date().toISOString(),
+        failedLogins: 0,
+      };
+      await db.insert('users', user);
+      const access = signAccess({ sub: user.id, role: user.role, email: user.email });
+      const refresh = signRefresh({ sub: user.id });
+      await db.insert('refresh', { id: randomToken().slice(0, 12), userId: user.id, tokenHash: sha256(refresh), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), createdAt: new Date().toISOString() });
+      setAuthCookies(res, access, refresh);
+      await db.insert('audit', { id: randomToken().slice(0, 12), userId: user.id, action: 'register', at: new Date().toISOString(), meta: {} });
+      res.status(201).json({ user: publicUser(user), accessToken: access, refreshToken: refresh });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/auth/login', async (req, res, next) => {
+    try {
+      const body = loginSchema.parse(req.body);
+      const user = await db.find<UserRow>('users', (u) => u.email === body.email.toLowerCase());
+      if (!user) throw new HttpError(401, 'Invalid email or password', 'AUTH');
+      if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) throw new HttpError(429, 'Account locked. Try again later.', 'LOCK');
+      const ok = await verifyPassword(body.password, user.passwordHash);
+      if (!ok) {
+        const failed = (user.failedLogins ?? 0) + 1;
+        await db.patch('users', user.id, { failedLogins: failed, lockedUntil: failed >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : undefined });
+        throw new HttpError(401, 'Invalid email or password', 'AUTH');
+      }
+      await db.patch('users', user.id, { failedLogins: 0, lockedUntil: undefined });
+      const access = signAccess({ sub: user.id, role: user.role, email: user.email });
+      const refresh = signRefresh({ sub: user.id });
+      await db.insert('refresh', { id: randomToken().slice(0, 12), userId: user.id, tokenHash: sha256(refresh), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), createdAt: new Date().toISOString() });
+      setAuthCookies(res, access, refresh);
+      res.json({ user: publicUser(user), accessToken: access, refreshToken: refresh });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/auth/refresh', async (req, res, next) => {
+    try {
+      const token = (req.body?.refreshToken as string | undefined) || req.cookies?.refresh_token;
+      const payload = token ? readToken(token, config.refreshSecret) : null;
+      if (!token || !payload?.sub) throw new HttpError(401, 'Refresh expired', 'AUTH');
+      const row = await db.find<{ id: string; userId: string; tokenHash: string }>('refresh', (r) => r.tokenHash === sha256(token));
+      if (!row) throw new HttpError(401, 'Refresh revoked', 'AUTH');
+      await db.remove('refresh', row.id);
+      const user = await db.find<UserRow>('users', (u) => u.id === payload.sub);
+      if (!user) throw new HttpError(401, 'User missing', 'AUTH');
+      const access = signAccess({ sub: user.id, role: user.role, email: user.email });
+      const refresh = signRefresh({ sub: user.id });
+      await db.insert('refresh', { id: randomToken().slice(0, 12), userId: user.id, tokenHash: sha256(refresh), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), createdAt: new Date().toISOString() });
+      setAuthCookies(res, access, refresh);
+      res.json({ user: publicUser(user), accessToken: access, refreshToken: refresh });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/auth/logout', async (req, res, next) => {
+    try {
+      const token = (req.body?.refreshToken as string | undefined) || req.cookies?.refresh_token;
+      if (token) {
+        const row = await db.find<{ id: string; tokenHash: string }>('refresh', (r) => r.tokenHash === sha256(token));
+        if (row) await db.remove('refresh', row.id);
+      }
+      clearAuthCookies(res);
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/auth/me', requireUser(), async (req, res) => {
+    res.json({ user: publicUser(current(req)) });
+  });
+
+  router.patch('/auth/me', requireUser(), async (req, res, next) => {
+    try {
+      const prefs = prefsSchema.parse(req.body?.prefs ?? {});
+      const name = typeof req.body?.name === 'string' ? req.body.name.slice(0, 80) : undefined;
+      const user = current(req);
+      const updated = await db.patch<UserRow>('users', user.id, { name: name ?? user.name, prefs: { ...user.prefs, ...prefs } });
+      res.json({ user: publicUser(updated ?? user) });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/auth/forgot', async (req, res, next) => {
+    try {
+      const body = forgotSchema.parse(req.body);
+      const user = await db.find<UserRow>('users', (u) => u.email === body.email.toLowerCase());
+      if (user) {
+        const token = randomToken();
+        await db.patch('users', user.id, { resetTokenHash: sha256(token), resetExpires: new Date(Date.now() + 3600e3).toISOString() });
+        const link = `${config.clientOrigin}/reset?token=${token}`;
+        log.info({ email: user.email, link }, 'password reset link');
+      }
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/auth/reset', async (req, res, next) => {
+    try {
+      const body = resetSchema.parse(req.body);
+      const hash = sha256(body.token);
+      const user = await db.find<UserRow>('users', (u) => u.resetTokenHash === hash);
+      if (!user || !user.resetExpires || new Date(user.resetExpires).getTime() < Date.now()) throw new HttpError(400, 'Reset token invalid', 'TOKEN');
+      await db.patch('users', user.id, { passwordHash: await hashPassword(body.password), resetTokenHash: undefined, resetExpires: undefined, failedLogins: 0 });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/projects', requireUser(), async (req, res) => {
+    const user = current(req);
+    const rows = await db.all<ProjectRow>('projects');
+    res.json({ projects: rows.filter((p) => p.userId === user.id).map((p) => stripProject(p, false)) });
+  });
+
+  router.post('/projects', requireUser(), async (req, res, next) => {
+    try {
+      const user = current(req);
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const now = new Date().toISOString();
+      const project: ProjectRow = {
+        id: randomToken().slice(0, 16),
+        userId: user.id,
+        name: String(req.body?.name ?? plan.name ?? 'Untitled'),
+        createdAt: now,
+        updatedAt: now,
+        tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String).slice(0, 12) : [],
+        favourite: false,
+        shareToken: randomToken().slice(0, 18),
+        isPublic: false,
+        likes: 0,
+        plan,
+        versions: [],
+      };
+      await db.insert('projects', project);
+      await syncNormalized(db, project);
+      res.status(201).json({ project });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/projects/:id', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      res.json({ project });
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/projects/:id', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const patch = projectPatchSchema.parse(req.body);
+      const plan = (req.body?.plan as PlanDocument | undefined) ?? project.plan;
+      const versions = req.body?.snapshot ? [...project.versions, { id: randomToken().slice(0, 8), at: new Date().toISOString(), note: String(req.body?.note ?? 'autosave'), plan: project.plan }].slice(-20) : project.versions;
+      const updated = await db.patch<ProjectRow>('projects', project.id, {
+        ...patch,
+        name: patch.name ?? project.name,
+        plan,
+        versions,
+        updatedAt: new Date().toISOString(),
+      });
+      if (updated) await syncNormalized(db, updated);
+      res.json({ project: updated });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/projects/:id', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      await db.remove('projects', project.id);
+      await syncNormalized(db, { ...project, plan: { ...project.plan, rooms: [], furniture: [] } });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/projects/:id/duplicate', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const copy: ProjectRow = { ...project, id: randomToken().slice(0, 16), name: `${project.name} copy`, shareToken: randomToken().slice(0, 18), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), versions: [], likes: 0, isPublic: false };
+      await db.insert('projects', copy);
+      await syncNormalized(db, copy);
+      res.status(201).json({ project: copy });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/projects/:id/restore', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const version = project.versions.find((v) => v.id === req.body?.versionId);
+      if (!version) throw new HttpError(404, 'Version not found', 'NOT_FOUND');
+      const updated = await db.patch<ProjectRow>('projects', project.id, { plan: version.plan, updatedAt: new Date().toISOString() });
+      res.json({ project: updated });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/share/:token', async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.shareToken === req.params.token);
+      if (!project) throw new HttpError(404, 'Share link not found', 'NOT_FOUND');
+      res.json({ project: { ...project, versions: [] } });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/catalog', async (req, res) => {
+    const items = filterCatalog({
+      search: String(req.query.search ?? ''),
+      category: String(req.query.category ?? 'all'),
+      style: String(req.query.style ?? 'all'),
+      maxPrice: req.query.maxPrice ? Number(req.query.maxPrice) : undefined,
+    });
+    const page = Math.max(1, Number(req.query.page ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 24)));
+    const slice = items.slice((page - 1) * pageSize, page * pageSize);
+    res.setHeader('ETag', `"cat-${items.length}-${page}"`);
+    res.json({ items: slice, total: items.length, page, pageSize, source: (await db.all('catalog')).length ? 'db' : 'memory' });
+  });
+
+  router.get('/catalog/:sku', async (req, res, next) => {
+    const item = catalogBySku(req.params.sku) ?? (await db.all<{ sku: string }>('catalog')).find((c) => c.sku === req.params.sku);
+    if (!item) return next(new HttpError(404, 'Not in catalog', 'NOT_FOUND'));
+    res.json({ item });
+  });
+
+  router.get('/rates', async (_req, res) => {
+    const custom = await db.all('rates');
+    res.json({ rates: custom.length ? custom : COST_RATES });
+  });
+
+  router.post('/ai/generate-plan', async (req, res, next) => {
+    try {
+      const input = generateInputSchema.parse(req.body);
+      const result = await aiGeneratePlan(input);
+      res.json({ ...result, offline: offlineBadge() });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/furnish', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan?.rooms) throw new HttpError(400, 'Plan required', 'PLAN');
+      res.json({ plan: await aiFurnish(plan), offline: offlineBadge() });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/analyse', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan?.rooms) throw new HttpError(400, 'Plan required', 'PLAN');
+      const result = await aiAnalyse(plan);
+      if (req.body?.projectId) {
+        const id = randomToken().slice(0, 12);
+        await db.insert('analyses', { id, projectId: String(req.body.projectId), space_efficiency: result.report.spaceEfficiency, sunlight_score: result.report.sunlight, accessibility_score: result.report.accessibility, cost_estimate: result.cost.total, analysis_date: new Date().toISOString(), details: result.report });
+        for (const sug of result.report.suggestions) {
+          await db.insert('recommendations', { id: sug.id, analysisId: id, design_option: sug.title, material_suggestion: sug.detail, cost_range: '', rating: 4, applied: false });
+        }
+      }
+      res.json({ ...result, offline: offlineBadge() });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/palette', async (req, res, next) => {
+    try {
+      res.json(await aiPalette(String(req.body?.style ?? 'modern'), String(req.body?.mood ?? 'calm')));
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/accessibility', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan?.rooms) throw new HttpError(400, 'Plan required', 'PLAN');
+      res.json(await aiAccessibility(plan));
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/chat', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument;
+      const message = String(req.body?.message ?? '');
+      const lang = req.body?.lang === 'kn' ? 'kn' : 'en';
+      if (!plan?.rooms || !message) throw new HttpError(400, 'Message and plan required', 'PLAN');
+      const result = await aiChat(message, plan, lang);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      const words = result.text.split(/(\s+)/);
+      for (const word of words) res.write(`data: ${JSON.stringify({ token: word })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, command: result.command, plan: result.plan })}\n\n`);
+      res.end();
+    } catch (err) { next(err); }
+  });
+
+  router.post('/ai/parse-blueprint', upload.single('image'), async (req, res, next) => {
+    try {
+      if (!req.file) throw new HttpError(400, 'Image required', 'UPLOAD');
+      let buffer: Buffer | null = null;
+      try {
+        const sharp = (await import('sharp')).default;
+        buffer = await sharp(req.file.path).rotate().resize({ width: 1280, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+      } catch (err) {
+        log.warn({ err }, 'sharp preprocess skipped');
+      }
+      if (!config.groqKey || !buffer) {
+        res.json({ source: 'client', note: 'Vision key missing. Trace the sketch in the editor.', imageUrl: `/uploads/${path.basename(req.file.path)}` });
+        return;
+      }
+      const Groq = (await import('groq-sdk')).default;
+      const client = new Groq({ apiKey: config.groqKey });
+      const b64 = buffer.toString('base64');
+      const completion = await client.chat.completions.create({
+        model: config.groqVision,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Read this floor plan. Return JSON {"rooms":[{"type":"living","x":0,"y":0,"w":4,"h":4}]} in meters. Estimate scale if unknown.' },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
+          ],
+        }],
+      });
+      res.json({ source: 'groq', raw: completion.choices[0]?.message?.content ?? '{}', imageUrl: `/uploads/${path.basename(req.file.path)}` });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/simulations/sun', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan) throw new HttpError(400, 'Plan required', 'PLAN');
+      const result = analyseSun(plan, req.body?.date ? new Date(String(req.body.date)) : new Date());
+      if (req.body?.projectId) await db.insert('simulations', { id: randomToken().slice(0, 12), projectId: String(req.body.projectId), scenario_type: 'sun', parameter_set: { date: result.date }, result, createdAt: new Date().toISOString() });
+      res.json({ result });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/simulations/cost', async (req, res, next) => {
+    try {
+      const { estimateCost } = await import('@aih/shared');
+      const plan = req.body?.plan as PlanDocument;
+      if (!plan) throw new HttpError(400, 'Plan required', 'PLAN');
+      const result = estimateCost(plan);
+      res.json({ result });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/reports/:projectId/pdf', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.projectId);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const lang = req.query.lang === 'kn' || req.query.lang === 'both' ? req.query.lang : 'en';
+      const images = Array.isArray(req.body?.images) ? (req.body.images as string[]).slice(0, 4) : [];
+      const pdf = await buildDesignPdf({ plan: project.plan, lang, shareUrl: `${config.clientOrigin}/share/${project.shareToken}`, images });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${project.name.replace(/[^a-z0-9]+/gi, '-')}-${lang}.pdf"`);
+      res.send(pdf);
+    } catch (err) { next(err); }
+  });
+
+  router.get('/gallery', async (_req, res) => {
+    const projects = (await db.all<ProjectRow>('projects')).filter((p) => p.isPublic);
+    res.json({ projects: projects.map((p) => stripProject(p, false)) });
+  });
+
+  router.post('/gallery/:id/like', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.isPublic);
+      if (!project) throw new HttpError(404, 'Not public', 'NOT_FOUND');
+      const user = current(req);
+      const existing = await db.find<{ id: string }>('likes', (l) => l.projectId === project.id && l.userId === user.id);
+      if (existing) {
+        await db.remove('likes', existing.id);
+        const updated = await db.patch<ProjectRow>('projects', project.id, { likes: Math.max(0, project.likes - 1) });
+        res.json({ likes: updated?.likes ?? 0, liked: false });
+        return;
+      }
+      await db.insert('likes', { id: randomToken().slice(0, 10), projectId: project.id, userId: user.id });
+      const updated = await db.patch<ProjectRow>('projects', project.id, { likes: project.likes + 1 });
+      res.json({ likes: updated?.likes ?? project.likes + 1, liked: true });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/gallery/:id/comments', async (req, res) => {
+    const comments = (await db.all<{ projectId: string }>('comments')).filter((c) => c.projectId === req.params.id);
+    res.json({ comments });
+  });
+
+  router.post('/gallery/:id/comments', requireUser(), async (req, res, next) => {
+    try {
+      const text = String(req.body?.text ?? '').trim().slice(0, 500);
+      if (!text) throw new HttpError(400, 'Comment required', 'VALIDATION');
+      const user = current(req);
+      const comment = { id: randomToken().slice(0, 12), projectId: req.params.id, userId: user.id, author: user.name, text, createdAt: new Date().toISOString() };
+      await db.insert('comments', comment);
+      res.status(201).json({ comment });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/admin/stats', requireUser(['admin']), async (_req, res) => {
+    const [users, projects, catalog] = await Promise.all([db.all('users'), db.all<ProjectRow>('projects'), db.all('catalog')]);
+    res.json({
+      users: users.length,
+      projects: projects.length,
+      publicProjects: projects.filter((p) => p.isPublic).length,
+      catalog: catalog.length || CATALOG.length,
+    });
+  });
+
+  router.get('/admin/users', requireUser(['admin']), async (_req, res) => {
+    const users = await db.all<UserRow>('users');
+    res.json({ users: users.map(publicUser) });
+  });
+
+  app.use('/api/v1', router);
+  app.use(errorHandler);
+  return app;
+}
