@@ -10,8 +10,8 @@ Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklis
 - [x] Phase 6: Immersive walkthrough (WASD + pointer lock + collision + doors/stairs + footsteps + HUD/minimap + narrated tour + mobile joysticks + stereo/WebXR + quick-build wheel + photo mode + co-tour socket). `npm run build` & `lint` pass.
 - [x] Phase 7: Sun/environment (SunCalc, OSM/Leaflet picker, north compass, play-day, monsoon rain, polar sun-path, room heatmap) + cost/BOM (Karnataka rates, INR lakh/crore, paint/tile/solar/rainwater, charts). `npm run build` & `lint` pass.
 - [x] Phase 8: AI engine (streaming SSE chat with command execution + undo, EN/KN Web Speech voice input, auto-furnish accept/regen/undo flow, palette recommender, offline badge). `npm run build` & `lint` pass.
-- [~] Phase 9: What-if compare (A/B/C branches, side-by-side & swipe 3D, radar chart, winner AI explanation, promote) + analysis/accessibility dashboards
-- [ ] Phase 10: PDF EN/KN + exports
+- [x] Phase 9: What-if compare (A/B/C branches, side-by-side & swipe 3D, radar chart, winner AI explanation, promote) + analysis/accessibility dashboards. `npm run build` & `lint` pass.
+- [~] Phase 10: PDF EN/KN (fontkit Noto Sans Kannada, floor plan, sun chart, BOM, QR) + GLB/OBJ/4K PNG/DXF/SVG/CSV/JSON exports
 - [ ] Phase 11: Extras, admin, gallery, PWA, i18n
 - [ ] Phase 12: Hardening, Docker, deployment docs
 
