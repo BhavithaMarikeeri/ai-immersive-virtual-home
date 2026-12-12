@@ -26,7 +26,7 @@ export function signAccess(payload: { sub: string; role: Role; email: string }):
 }
 
 export function signRefresh(payload: { sub: string }): string {
-  return jwt.sign({ ...payload, typ: 'refresh' }, config.refreshSecret, { expiresIn: '7d' });
+  return jwt.sign({ ...payload, typ: 'refresh', jti: randomBytes(12).toString('hex') }, config.refreshSecret, { expiresIn: '7d' });
 }
 
 export function readToken(token: string, secret: string): { sub: string; role?: Role; email?: string; typ?: string } | null {

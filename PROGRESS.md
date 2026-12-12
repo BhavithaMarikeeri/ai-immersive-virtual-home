@@ -3,8 +3,8 @@
 Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklist).
 
 - [x] Phase 1: Scaffold (monorepo, shared package, tooling, web Vite entry, main.tsx, App.tsx, router, providers, UI kit, auth skeleton). `npm run build`, `lint`, `test` pass.
-- [~] Phase 2: Backend core (apps/api models, auth, projects, catalog, seed, Swagger, tests). Verify build, seed, tests, Swagger.
-- [ ] Phase 3: Opening 3D intro + Landing page
+- [x] Phase 2: Backend core (models, auth with refresh rotation, projects, autosave, catalog, seed, Swagger, tests). `npm run build`, `lint`, `test`, `seed` pass.
+- [~] Phase 3: Opening 3D intro + Landing page
 - [ ] Phase 4: 2D floor plan editor (+ templates, autosave)
 - [ ] Phase 5: 2D to 3D generator + 3D viewer + materials + furniture
 - [ ] Phase 6: Immersive walkthrough

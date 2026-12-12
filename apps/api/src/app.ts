@@ -12,19 +12,24 @@ import swaggerUi from 'swagger-ui-express';
 import {
   CATALOG,
   COST_RATES,
+  analysePlan,
   analyseSun,
   catalogBySku,
+  estimateCost,
   filterCatalog,
   forgotSchema,
   generateInputSchema,
+  listTemplates,
   loginSchema,
   polygonArea,
   prefsSchema,
   projectPatchSchema,
   registerSchema,
   resetSchema,
+  type CatalogItem,
   type PlanDocument,
   type ProjectRecord,
+  type RateRow,
   type Role,
   type UserPublic,
 } from '@aih/shared';
@@ -372,6 +377,44 @@ export function createApp(db: Store = store) {
     } catch (err) { next(err); }
   });
 
+  router.put('/projects/:id/autosave', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const plan = req.body?.plan as PlanDocument | undefined;
+      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const updated = await db.patch<ProjectRow>('projects', project.id, {
+        plan,
+        name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : project.name,
+        thumbnail: typeof req.body?.thumbnail === 'string' ? req.body.thumbnail : project.thumbnail,
+        updatedAt: new Date().toISOString(),
+      });
+      if (updated) await syncNormalized(db, updated);
+      res.json({ ok: true, updatedAt: updated?.updatedAt });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/projects/:id/rooms', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      res.json({ rooms: project.plan.rooms, furniture: project.plan.furniture });
+    } catch (err) { next(err); }
+  });
+
+  router.put('/projects/:id/rooms/batch', requireUser(), async (req, res, next) => {
+    try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
+      if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      const rooms = Array.isArray(req.body?.rooms) ? (req.body.rooms as PlanDocument['rooms']) : project.plan.rooms;
+      const furniture = Array.isArray(req.body?.furniture) ? (req.body.furniture as PlanDocument['furniture']) : project.plan.furniture;
+      const nextPlan: PlanDocument = { ...project.plan, rooms, furniture };
+      const updated = await db.patch<ProjectRow>('projects', project.id, { plan: nextPlan, updatedAt: new Date().toISOString() });
+      if (updated) await syncNormalized(db, updated);
+      res.json({ project: updated });
+    } catch (err) { next(err); }
+  });
+
   router.post('/projects/:id/duplicate', requireUser(), async (req, res, next) => {
     try {
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
@@ -402,18 +445,31 @@ export function createApp(db: Store = store) {
     } catch (err) { next(err); }
   });
 
+  router.get('/templates', (_req, res) => {
+    res.json({ templates: listTemplates() });
+  });
+
   router.get('/catalog', async (req, res) => {
-    const items = filterCatalog({
-      search: String(req.query.search ?? ''),
-      category: String(req.query.category ?? 'all'),
-      style: String(req.query.style ?? 'all'),
-      maxPrice: req.query.maxPrice ? Number(req.query.maxPrice) : undefined,
-    });
+    const dbCatalog = await db.all<{ id: string } & CatalogItem>('catalog');
+    const sourceItems = dbCatalog.length ? dbCatalog : CATALOG;
+    const search = String(req.query.search ?? '').toLowerCase();
+    const category = String(req.query.category ?? 'all');
+    const style = String(req.query.style ?? 'all');
+    const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : undefined;
+    const items = dbCatalog.length
+      ? sourceItems.filter((item) => {
+          if (category !== 'all' && item.category !== category) return false;
+          if (style !== 'all' && !item.styleTags.includes(style)) return false;
+          if (maxPrice !== undefined && item.price > maxPrice) return false;
+          if (search && !`${item.name} ${item.nameKn} ${item.category} ${item.sku}`.toLowerCase().includes(search)) return false;
+          return true;
+        })
+      : filterCatalog({ search, category, style, maxPrice });
     const page = Math.max(1, Number(req.query.page ?? 1));
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 24)));
     const slice = items.slice((page - 1) * pageSize, page * pageSize);
     res.setHeader('ETag', `"cat-${items.length}-${page}"`);
-    res.json({ items: slice, total: items.length, page, pageSize, source: (await db.all('catalog')).length ? 'db' : 'memory' });
+    res.json({ items: slice, total: items.length, page, pageSize, source: dbCatalog.length ? 'db' : 'memory' });
   });
 
   router.get('/catalog/:sku', async (req, res, next) => {
@@ -534,10 +590,46 @@ export function createApp(db: Store = store) {
 
   router.post('/simulations/cost', async (req, res, next) => {
     try {
-      const { estimateCost } = await import('@aih/shared');
       const plan = req.body?.plan as PlanDocument;
       if (!plan) throw new HttpError(400, 'Plan required', 'PLAN');
       const result = estimateCost(plan);
+      res.json({ result });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/simulations/whatif', async (req, res, next) => {
+    try {
+      const a = req.body?.a as PlanDocument;
+      const b = req.body?.b as PlanDocument;
+      if (!a?.rooms || !b?.rooms) throw new HttpError(400, 'Two plans (a and b) required', 'PLAN');
+      const [costA, costB] = [estimateCost(a), estimateCost(b)];
+      const [sunA, sunB] = [analyseSun(a), analyseSun(b)];
+      const [repA, repB] = [analysePlan(a), analysePlan(b)];
+      const scoreA = repA.spaceEfficiency * 0.25 + sunA.score * 0.25 + repA.accessibility * 0.25 + (costA.overBudget ? 10 : 25);
+      const scoreB = repB.spaceEfficiency * 0.25 + sunB.score * 0.25 + repB.accessibility * 0.25 + (costB.overBudget ? 10 : 25);
+      const winner = scoreA >= scoreB ? 'a' : 'b';
+      const deltaCost = costB.total - costA.total;
+      const reason =
+        winner === 'a'
+          ? `Option A scores higher overall (${scoreA.toFixed(1)} vs ${scoreB.toFixed(1)}) with ${costA.overBudget ? 'tight budget pressure' : 'healthy budget alignment'} and ${sunA.score}/100 daylight.`
+          : `Option B scores higher overall (${scoreB.toFixed(1)} vs ${scoreA.toFixed(1)}) with ${sunB.score}/100 daylight and ${repB.accessibility}/100 accessibility.`;
+      const result = {
+        a: { cost: costA, sun: sunA, analysis: repA, overall: Number(scoreA.toFixed(1)) },
+        b: { cost: costB, sun: sunB, analysis: repB, overall: Number(scoreB.toFixed(1)) },
+        deltaCost,
+        winner,
+        reason,
+      };
+      if (req.body?.projectId) {
+        await db.insert('simulations', {
+          id: randomToken().slice(0, 12),
+          projectId: String(req.body.projectId),
+          scenario_type: 'what-if',
+          parameter_set: { aName: a.name, bName: b.name },
+          result,
+          createdAt: new Date().toISOString(),
+        });
+      }
       res.json({ result });
     } catch (err) { next(err); }
   });
@@ -594,6 +686,29 @@ export function createApp(db: Store = store) {
     } catch (err) { next(err); }
   });
 
+  router.post('/gallery/:id/remix', requireUser(), async (req, res, next) => {
+    try {
+      const source = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.isPublic);
+      if (!source) throw new HttpError(404, 'Not public', 'NOT_FOUND');
+      const now = new Date().toISOString();
+      const copy: ProjectRow = {
+        ...source,
+        id: randomToken().slice(0, 16),
+        userId: current(req).id,
+        name: `${source.name} (Remix)`,
+        shareToken: randomToken().slice(0, 18),
+        isPublic: false,
+        likes: 0,
+        createdAt: now,
+        updatedAt: now,
+        versions: [],
+      };
+      await db.insert('projects', copy);
+      await syncNormalized(db, copy);
+      res.status(201).json({ project: copy });
+    } catch (err) { next(err); }
+  });
+
   router.get('/admin/stats', requireUser(['admin']), async (_req, res) => {
     const [users, projects, catalog] = await Promise.all([db.all('users'), db.all<ProjectRow>('projects'), db.all('catalog')]);
     res.json({
@@ -607,6 +722,65 @@ export function createApp(db: Store = store) {
   router.get('/admin/users', requireUser(['admin']), async (_req, res) => {
     const users = await db.all<UserRow>('users');
     res.json({ users: users.map(publicUser) });
+  });
+
+  router.patch('/admin/users/:id/role', requireUser(['admin']), async (req, res, next) => {
+    try {
+      const role = req.body?.role as Role;
+      if (!['user', 'designer', 'admin'].includes(role)) throw new HttpError(400, 'Invalid role', 'VALIDATION');
+      const updated = await db.patch<UserRow>('users', req.params.id, { role });
+      if (!updated) throw new HttpError(404, 'User not found', 'NOT_FOUND');
+      res.json({ user: publicUser(updated) });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/admin/projects', requireUser(['admin']), async (_req, res) => {
+    const projects = await db.all<ProjectRow>('projects');
+    res.json({ projects: projects.map((p) => stripProject(p, false)) });
+  });
+
+  router.post('/admin/catalog', requireUser(['admin']), async (req, res, next) => {
+    try {
+      const item = req.body as CatalogItem;
+      if (!item?.sku || !item?.name || !item?.category) throw new HttpError(400, 'SKU, name, category required', 'VALIDATION');
+      const existing = await db.find('catalog', (c) => c.id === item.sku);
+      if (existing) throw new HttpError(409, 'SKU already exists', 'CONFLICT');
+      const row = { id: item.sku, ...item };
+      await db.insert('catalog', row);
+      res.status(201).json({ item: row });
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/admin/catalog/:sku', requireUser(['admin']), async (req, res, next) => {
+    try {
+      const updated = await db.patch('catalog', req.params.sku, req.body);
+      if (!updated) throw new HttpError(404, 'Catalog item not found', 'NOT_FOUND');
+      res.json({ item: updated });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/admin/catalog/:sku', requireUser(['admin']), async (req, res, next) => {
+    try {
+      await db.remove('catalog', req.params.sku);
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.put('/admin/rates', requireUser(['admin']), async (req, res, next) => {
+    try {
+      const row = req.body as RateRow;
+      if (!row?.id || !row?.region || !row?.grade || typeof row?.ratePerSqft !== 'number') {
+        throw new HttpError(400, 'Rate id, region, grade, ratePerSqft required', 'VALIDATION');
+      }
+      const existing = await db.find('rates', (r) => r.id === row.id);
+      if (existing) {
+        const updated = await db.patch('rates', row.id, row);
+        res.json({ rate: updated });
+        return;
+      }
+      await db.insert('rates', row);
+      res.status(201).json({ rate: row });
+    } catch (err) { next(err); }
   });
 
   app.use('/api/v1', router);
