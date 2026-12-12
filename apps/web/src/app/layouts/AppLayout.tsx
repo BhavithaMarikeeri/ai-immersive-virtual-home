@@ -23,17 +23,17 @@ import { playClick } from '@/lib/sound';
 import { useAuthStore } from '@/store/authStore';
 import { useUiStore } from '@/store/uiStore';
 
-const NAV = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/editor', label: '2D Plan' },
-  { to: '/viewer', label: '3D House' },
-  { to: '/walkthrough', label: 'Walkthrough' },
-  { to: '/analysis', label: 'Analyse' },
-  { to: '/compare', label: 'Compare' },
-  { to: '/catalog', label: 'Catalog' },
-  { to: '/gallery', label: 'Gallery' },
-  { to: '/reports', label: 'Reports' },
-];
+const NAV_KEYS = [
+  { to: '/dashboard', key: 'nav.app' },
+  { to: '/editor', key: 'nav.plan2d' },
+  { to: '/viewer', key: 'nav.house3d' },
+  { to: '/walkthrough', key: 'nav.walk' },
+  { to: '/analysis', key: 'nav.analyse' },
+  { to: '/compare', key: 'nav.compare' },
+  { to: '/catalog', key: 'nav.catalog' },
+  { to: '/gallery', key: 'nav.gallery' },
+  { to: '/reports', key: 'nav.reports' },
+] as const;
 
 export function AppLayout({ minimal = false }: { minimal?: boolean }) {
   const { t } = useTranslation();
@@ -72,7 +72,7 @@ export function AppLayout({ minimal = false }: { minimal?: boolean }) {
 
         {!minimal && (
           <nav aria-label="Primary" className="hidden xl:flex items-center gap-1">
-            {NAV.map((item) => (
+            {NAV_KEYS.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -83,7 +83,7 @@ export function AppLayout({ minimal = false }: { minimal?: boolean }) {
                   }`
                 }
               >
-                {item.label}
+                {t(item.key)}
               </NavLink>
             ))}
           </nav>
@@ -189,7 +189,7 @@ export function AppLayout({ minimal = false }: { minimal?: boolean }) {
 
       {mobileOpen && !minimal && (
         <div className="xl:hidden glass border-x-0 border-t-0 px-4 py-3 flex flex-wrap gap-2">
-          {NAV.map((item) => (
+          {NAV_KEYS.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -198,7 +198,7 @@ export function AppLayout({ minimal = false }: { minimal?: boolean }) {
                 `px-3 py-1.5 rounded-xl text-xs font-medium ${isActive ? 'bg-[#E8B86D]/15 text-[#E8B86D]' : 'text-mute bg-white/5'}`
               }
             >
-              {item.label}
+              {t(item.key)}
             </NavLink>
           ))}
           <Link to="/settings" onClick={() => setMobileOpen(false)} className="px-3 py-1.5 rounded-xl text-xs text-mute bg-white/5 inline-flex items-center gap-1">

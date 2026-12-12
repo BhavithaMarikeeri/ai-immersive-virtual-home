@@ -1,7 +1,21 @@
 const en = {
   brand: 'AI Future Home',
   tagline: 'Design your dream home. Walk into it.',
-  nav: { tour: 'Virtual tour', gallery: 'Gallery', about: 'Compare', login: 'Sign in', app: 'Dashboard', start: 'Start designing' },
+  nav: {
+    tour: 'Virtual tour',
+    gallery: 'Gallery',
+    about: 'Compare',
+    login: 'Sign in',
+    app: 'Dashboard',
+    start: 'Start designing',
+    plan2d: '2D Plan',
+    house3d: '3D House',
+    walk: 'Walkthrough',
+    analyse: 'Analyse',
+    compare: 'What-If',
+    catalog: 'Catalog',
+    reports: 'Reports',
+  },
   hero: {
     kicker: 'Architectural futurism',
     title: 'Design your dream home. Walk into it.',

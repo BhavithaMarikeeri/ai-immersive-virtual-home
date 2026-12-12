@@ -6,4 +6,5 @@ export * from './GlassCard';
 export * from './Input';
 export * from './KeyboardShortcutsModal';
 export * from './Modal';
+export * from './OnboardingTour';
 export * from './Skeleton';
