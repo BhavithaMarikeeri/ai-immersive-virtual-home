@@ -634,6 +634,20 @@ export function createApp(db: Store = store) {
     } catch (err) { next(err); }
   });
 
+  router.post('/reports/preview/pdf', async (req, res, next) => {
+    try {
+      const plan = req.body?.plan as PlanDocument | undefined;
+      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const lang = req.query.lang === 'kn' || req.query.lang === 'both' ? req.query.lang : 'en';
+      const images = Array.isArray(req.body?.images) ? (req.body.images as string[]).slice(0, 4) : [];
+      const shareUrl = typeof req.body?.shareUrl === 'string' ? req.body.shareUrl : `${config.clientOrigin}/viewer`;
+      const pdf = await buildDesignPdf({ plan, lang, shareUrl, images });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${plan.name.replace(/[^a-z0-9]+/gi, '-')}-${lang}.pdf"`);
+      res.send(pdf);
+    } catch (err) { next(err); }
+  });
+
   router.post('/reports/:projectId/pdf', requireUser(), async (req, res, next) => {
     try {
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.projectId);

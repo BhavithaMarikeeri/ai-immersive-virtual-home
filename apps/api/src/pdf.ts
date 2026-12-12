@@ -123,42 +123,56 @@ export async function buildDesignPdf(opts: {
   langs.forEach((lang, page) => {
     if (page > 0) doc.addPage();
     const t = copy[lang];
-    doc.rect(0, 0, doc.page.width, 120).fill('#142033');
-    drawText(doc, font, t.sub, 48, 46, 11, '#E8B86D');
-    drawText(doc, font, t.title, 48, 72, 22, '#F7F4EE');
-    drawText(doc, font, lang === 'kn' ? 'ಬೆಂಗಳೂರು · ಮೀಟರ್' : `${opts.plan.location.address} · ${opts.plan.facing} facing`, 48, 98, 10, '#D5DDD8');
-    let y = 150;
+    doc.rect(0, 0, doc.page.width, 110).fill('#142033');
+    drawText(doc, font, t.sub, 48, 42, 11, '#E8B86D');
+    drawText(doc, font, t.title, 48, 68, 22, '#F7F4EE');
+    drawText(doc, font, lang === 'kn' ? 'ಬೆಂಗಳೂರು · ಮೀಟರ್' : `${opts.plan.location.address} · ${opts.plan.facing} facing`, 48, 92, 10, '#D5DDD8');
+    let y = 130;
     if (opts.images?.[0]?.startsWith('data:image')) {
       try {
         const buf = Buffer.from(opts.images[0].split(',')[1] ?? '', 'base64');
-        doc.image(buf, 48, y, { fit: [240, 140] });
+        doc.image(buf, 48, y, { fit: [230, 130] });
       } catch {
         /* ignore bad image */
       }
     }
-    doc.image(qr, 420, 145, { width: 110 });
-    y = 310;
-    drawText(doc, font, t.rooms, 48, y, 14, '#1F6F6A');
-    y += 24;
-    for (const room of opts.plan.rooms.filter((r) => r.floor === 0).slice(0, 12)) {
+    // Draw 2D floor plan schematic in vector
+    const fpX = 295;
+    const fpY = y;
+    const scale = Math.min(110 / Math.max(4, opts.plan.plot.width), 120 / Math.max(4, opts.plan.plot.depth));
+    for (const room of opts.plan.rooms.filter((r) => r.floor === 0)) {
+      if (room.polygon.length < 3) continue;
+      doc.save();
+      doc.moveTo(fpX + room.polygon[0].x * scale, fpY + room.polygon[0].y * scale);
+      for (let i = 1; i < room.polygon.length; i++) {
+        doc.lineTo(fpX + room.polygon[i].x * scale, fpY + room.polygon[i].y * scale);
+      }
+      doc.closePath().fillAndStroke('#F4EFE4', '#1F6F6A');
+      doc.restore();
+    }
+    doc.image(qr, 435, y, { width: 105 });
+    y = 280;
+    drawText(doc, font, t.rooms, 48, y, 13, '#1F6F6A');
+    y += 20;
+    for (const room of opts.plan.rooms.filter((r) => r.floor === 0).slice(0, 10)) {
       const label = lang === 'kn' ? room.nameKn : room.name;
       const area = formatArea(polygonArea(room.polygon), 'metric');
-      drawText(doc, font, `${label}  ·  ${area}`, 48, y, 11);
-      y += 16;
+      drawText(doc, font, `${label}  ·  ${area}`, 48, y, 10);
+      y += 15;
     }
-    y += 10;
-    drawText(doc, font, t.cost, 48, y, 14, '#1F6F6A');
+    y += 8;
+    drawText(doc, font, t.cost, 48, y, 13, '#1F6F6A');
+    y += 20;
+    drawText(doc, font, `${formatLakhCrore(cost.total)}  ·  ${Math.round(cost.builtUpSqft)} sq ft · ₹${cost.ratePerSqft}/sq ft · ${Math.ceil(cost.paintLitres)}L paint · ${cost.tileCount} tiles`, 48, y, 10);
     y += 22;
-    drawText(doc, font, `${formatLakhCrore(cost.total)}  ·  ${Math.round(cost.builtUpSqft)} sq ft · ₹${cost.ratePerSqft}/sq ft`, 48, y, 12);
-    y += 28;
-    drawText(doc, font, `${t.sun}: ${sun.score}/100    ${t.access}: ${analysis.accessibility}/100`, 48, y, 12);
-    y += 28;
-    drawText(doc, font, t.ideas, 48, y, 14, '#1F6F6A');
-    y += 22;
+    drawText(doc, font, `${t.sun}: ${sun.score}/100 (Summer ${sun.summerScore} / Winter ${sun.winterScore})    ${t.access}: ${analysis.accessibility}/100`, 48, y, 10);
+    y += 24;
+    drawText(doc, font, t.ideas, 48, y, 13, '#1F6F6A');
+    y += 18;
     for (const sug of analysis.suggestions.slice(0, 4)) {
-      y = wrap(doc, font, lang === 'kn' ? sug.detailKn : sug.detail, 48, y, 10, 500);
+      y = wrap(doc, font, lang === 'kn' ? sug.detailKn : sug.detail, 48, y, 9.5, 495);
     }
-    doc.moveTo(48, 760).lineTo(360, 760).stroke('#E8B86D');
+    doc.moveTo(48, 760).lineTo(547, 760).stroke('#E8B86D');
   });
 
   doc.end();
