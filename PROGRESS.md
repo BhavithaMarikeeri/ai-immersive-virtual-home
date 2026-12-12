@@ -8,8 +8,8 @@ Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklis
 - [x] Phase 4: 2D floor plan editor (Konva CAD tools, multi-floor, 8 templates, AI plan generator, blueprint vision/CV trace + scale calibration, autosave, dashboard). `npm run build` & `lint` pass.
 - [x] Phase 5: 2D to 3D generator + 3D viewer + PBR textures + materials + 6 style presets + furniture gizmos + collision/fit checker + 31 GLB exports + Catalog 3D preview. `npm run build` & `lint` pass.
 - [x] Phase 6: Immersive walkthrough (WASD + pointer lock + collision + doors/stairs + footsteps + HUD/minimap + narrated tour + mobile joysticks + stereo/WebXR + quick-build wheel + photo mode + co-tour socket). `npm run build` & `lint` pass.
-- [~] Phase 7: Sun/environment + cost/BOM
-- [ ] Phase 8: AI engine (Groq + fallbacks, chat, voice)
+- [x] Phase 7: Sun/environment (SunCalc, OSM/Leaflet picker, north compass, play-day, monsoon rain, polar sun-path, room heatmap) + cost/BOM (Karnataka rates, INR lakh/crore, paint/tile/solar/rainwater, charts). `npm run build` & `lint` pass.
+- [~] Phase 8: AI engine (Groq + fallbacks, streaming chat, voice EN/KN, auto-furnish flow, palette recommender)
 - [ ] Phase 9: What-if compare + analysis/accessibility
 - [ ] Phase 10: PDF EN/KN + exports
 - [ ] Phase 11: Extras, admin, gallery, PWA, i18n
