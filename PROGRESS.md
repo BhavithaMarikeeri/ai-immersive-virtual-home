@@ -5,8 +5,8 @@ Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklis
 - [x] Phase 1: Scaffold (monorepo, shared package, tooling, web Vite entry, main.tsx, App.tsx, router, providers, UI kit, auth skeleton). `npm run build`, `lint`, `test` pass.
 - [x] Phase 2: Backend core (models, auth with refresh rotation, projects, autosave, catalog, seed, Swagger, tests). `npm run build`, `lint`, `test`, `seed` pass.
 - [x] Phase 3: Opening 3D intro + Landing page (blueprint loader, 360° villa reveal, water/trees/particles, scroll chapters, tilt cards, interactive sun strip, compare, gallery, FAQ). `npm run build` & `lint` pass.
-- [~] Phase 4: 2D floor plan editor (+ templates, autosave, dashboard)
-- [ ] Phase 5: 2D to 3D generator + 3D viewer + materials + furniture
+- [x] Phase 4: 2D floor plan editor (Konva CAD tools, multi-floor, 8 templates, AI plan generator, blueprint vision/CV trace + scale calibration, autosave, dashboard). `npm run build` & `lint` pass.
+- [~] Phase 5: 2D to 3D generator + 3D viewer + materials + furniture
 - [ ] Phase 6: Immersive walkthrough
 - [ ] Phase 7: Sun/environment + cost/BOM
 - [ ] Phase 8: AI engine (Groq + fallbacks, chat, voice)
