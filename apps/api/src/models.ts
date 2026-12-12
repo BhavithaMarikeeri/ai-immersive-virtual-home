@@ -1,6 +1,6 @@
 import mongoose, { Schema } from 'mongoose';
 
-const opts = { timestamps: false, versionKey: false };
+const opts = { timestamps: false, versionKey: false as const };
 
 function model(name: string, shape: Record<string, unknown>) {
   const schema = new Schema({ _id: { type: String }, ...shape }, { ...opts, strict: false });

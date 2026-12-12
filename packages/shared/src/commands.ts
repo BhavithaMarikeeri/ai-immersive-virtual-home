@@ -200,20 +200,24 @@ function rebuildKeepingFurniture(plan: PlanDocument): PlanDocument {
   const furniture = plan.furniture;
   const lights = plan.lights;
   const bookmarks = plan.bookmarks;
-  const rebuilt = assemblePlan(plan.rooms, {
-    plotWidth: plan.plot.width,
-    plotDepth: plan.plot.depth,
-    floors: plan.floors.length,
-    bhk: plan.rooms.filter((r) => r.type === 'bedroom' && r.floor === 0).length,
-    facing: plan.facing,
-    vastu: plan.vastu,
-    budget: plan.budget,
-    terrace: plan.floors.some((f) => f.name === 'Terrace'),
-    style: plan.style,
-    grade: plan.grade,
-    region: plan.region,
-    name: plan.name,
-  });
+  const rebuilt = assemblePlan(
+    plan.rooms,
+    {
+      plotWidth: plan.plot.width,
+      plotDepth: plan.plot.depth,
+      floors: plan.floors.length,
+      bhk: plan.rooms.filter((r) => r.type === 'bedroom' && r.floor === 0).length,
+      facing: plan.facing,
+      vastu: plan.vastu,
+      budget: plan.budget,
+      terrace: plan.floors.some((f) => f.name === 'Terrace'),
+      style: plan.style,
+      grade: plan.grade,
+      region: plan.region,
+      name: plan.name,
+    },
+    plan.name,
+  );
   return {
     ...rebuilt,
     id: plan.id,

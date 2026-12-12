@@ -1,0 +1,20 @@
+# PROGRESS
+
+Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklist).
+
+- [x] Phase 1: Scaffold (monorepo, shared package, tooling, web Vite entry, main.tsx, App.tsx, router, providers, UI kit, auth skeleton). `npm run build`, `lint`, `test` pass.
+- [~] Phase 2: Backend core (apps/api models, auth, projects, catalog, seed, Swagger, tests). Verify build, seed, tests, Swagger.
+- [ ] Phase 3: Opening 3D intro + Landing page
+- [ ] Phase 4: 2D floor plan editor (+ templates, autosave)
+- [ ] Phase 5: 2D to 3D generator + 3D viewer + materials + furniture
+- [ ] Phase 6: Immersive walkthrough
+- [ ] Phase 7: Sun/environment + cost/BOM
+- [ ] Phase 8: AI engine (Groq + fallbacks, chat, voice)
+- [ ] Phase 9: What-if compare + analysis/accessibility
+- [ ] Phase 10: PDF EN/KN + exports
+- [ ] Phase 11: Extras, admin, gallery, PWA, i18n
+- [ ] Phase 12: Hardening, Docker, deployment docs
+
+## Current state notes
+- apps/web/src currently has only i18n/, lib/, styles/, three/.
+- Known build errors earlier: packages/shared (commands.ts assemblePlan missing `name` arg; planBuild.ts unused CATALOG import).

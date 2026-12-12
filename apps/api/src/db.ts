@@ -7,7 +7,7 @@ import { log } from './log';
 
 export type ColName = keyof typeof MONGO_MODELS;
 
-type Row = { id: string } & Record<string, unknown>;
+type Row = { id: string };
 
 const filePath = resolveFromApi('data', 'store.json');
 
@@ -105,14 +105,14 @@ export class Store {
     this.persist();
   }
 
-  async removeWhere(name: ColName, pred: (row: Row) => boolean): Promise<void> {
-    const rows = await this.all(name);
+  async removeWhere<T extends Row = Row & Record<string, unknown>>(name: ColName, pred: (row: T) => boolean): Promise<void> {
+    const rows = await this.all<T>(name);
     for (const row of rows.filter(pred)) await this.remove(name, row.id);
   }
 }
 
 function toMongo(row: Row): Record<string, unknown> {
-  const { id, ...rest } = row;
+  const { id, ...rest } = row as Record<string, unknown>;
   return { _id: id, ...rest };
 }
 

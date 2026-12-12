@@ -139,7 +139,8 @@ export function createApp(db: Store = store) {
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (_req, file, cb) => {
       const ok = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(file.mimetype);
-      cb(ok ? null : new HttpError(400, 'Unsupported file type', 'UPLOAD'), ok);
+      if (ok) cb(null, true);
+      else cb(new HttpError(400, 'Unsupported file type', 'UPLOAD'));
     },
   });
   app.use('/uploads', express.static(uploadDir));
@@ -151,7 +152,7 @@ export function createApp(db: Store = store) {
 
   const router = express.Router();
 
-  router.use((req, res, next) => {
+  router.use((req, _res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       const header = req.get('x-requested-with');
       const bearer = req.get('authorization');
@@ -221,10 +222,10 @@ export function createApp(db: Store = store) {
       const ok = await verifyPassword(body.password, user.passwordHash);
       if (!ok) {
         const failed = (user.failedLogins ?? 0) + 1;
-        await db.patch('users', user.id, { failedLogins: failed, lockedUntil: failed >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : undefined });
+        await db.patch<UserRow>('users', user.id, { failedLogins: failed, lockedUntil: failed >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : undefined });
         throw new HttpError(401, 'Invalid email or password', 'AUTH');
       }
-      await db.patch('users', user.id, { failedLogins: 0, lockedUntil: undefined });
+      await db.patch<UserRow>('users', user.id, { failedLogins: 0, lockedUntil: undefined });
       const access = signAccess({ sub: user.id, role: user.role, email: user.email });
       const refresh = signRefresh({ sub: user.id });
       await db.insert('refresh', { id: randomToken().slice(0, 12), userId: user.id, tokenHash: sha256(refresh), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), createdAt: new Date().toISOString() });
@@ -283,7 +284,7 @@ export function createApp(db: Store = store) {
       const user = await db.find<UserRow>('users', (u) => u.email === body.email.toLowerCase());
       if (user) {
         const token = randomToken();
-        await db.patch('users', user.id, { resetTokenHash: sha256(token), resetExpires: new Date(Date.now() + 3600e3).toISOString() });
+        await db.patch<UserRow>('users', user.id, { resetTokenHash: sha256(token), resetExpires: new Date(Date.now() + 3600e3).toISOString() });
         const link = `${config.clientOrigin}/reset?token=${token}`;
         log.info({ email: user.email, link }, 'password reset link');
       }
@@ -297,7 +298,7 @@ export function createApp(db: Store = store) {
       const hash = sha256(body.token);
       const user = await db.find<UserRow>('users', (u) => u.resetTokenHash === hash);
       if (!user || !user.resetExpires || new Date(user.resetExpires).getTime() < Date.now()) throw new HttpError(400, 'Reset token invalid', 'TOKEN');
-      await db.patch('users', user.id, { passwordHash: await hashPassword(body.password), resetTokenHash: undefined, resetExpires: undefined, failedLogins: 0 });
+      await db.patch<UserRow>('users', user.id, { passwordHash: await hashPassword(body.password), resetTokenHash: undefined, resetExpires: undefined, failedLogins: 0 });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -416,7 +417,7 @@ export function createApp(db: Store = store) {
   });
 
   router.get('/catalog/:sku', async (req, res, next) => {
-    const item = catalogBySku(req.params.sku) ?? (await db.all<{ sku: string }>('catalog')).find((c) => c.sku === req.params.sku);
+    const item = catalogBySku(req.params.sku) ?? (await db.all<{ id: string; sku: string }>('catalog')).find((c) => c.sku === req.params.sku);
     if (!item) return next(new HttpError(404, 'Not in catalog', 'NOT_FOUND'));
     res.json({ item });
   });
@@ -564,7 +565,7 @@ export function createApp(db: Store = store) {
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.isPublic);
       if (!project) throw new HttpError(404, 'Not public', 'NOT_FOUND');
       const user = current(req);
-      const existing = await db.find<{ id: string }>('likes', (l) => l.projectId === project.id && l.userId === user.id);
+      const existing = await db.find<{ id: string; projectId: string; userId: string }>('likes', (l) => l.projectId === project.id && l.userId === user.id);
       if (existing) {
         await db.remove('likes', existing.id);
         const updated = await db.patch<ProjectRow>('projects', project.id, { likes: Math.max(0, project.likes - 1) });
@@ -578,7 +579,7 @@ export function createApp(db: Store = store) {
   });
 
   router.get('/gallery/:id/comments', async (req, res) => {
-    const comments = (await db.all<{ projectId: string }>('comments')).filter((c) => c.projectId === req.params.id);
+    const comments = (await db.all<{ id: string; projectId: string }>('comments')).filter((c) => c.projectId === req.params.id);
     res.json({ comments });
   });
 

@@ -22,7 +22,7 @@ async function loadKannadaFont(): Promise<GlyphFont> {
   return open(resolveFromApi('assets', 'fonts', 'NotoSansKannada-Regular.ttf'));
 }
 
-type Doc = import('pdfkit').PDFDocument;
+type Doc = PDFKit.PDFDocument;
 
 function measure(font: GlyphFont, text: string, size: number): number {
   return (font.layout(text).advanceWidth / font.unitsPerEm) * size;

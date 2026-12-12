@@ -41,7 +41,7 @@ describe('plan generator', () => {
 describe('catalog, cost, sun, commands', () => {
   it('has 60+ catalog items and a rupee estimate', () => {
     expect(CATALOG.length).toBeGreaterThanOrEqual(60);
-    const plan = generatePlan({ plotWidth: 10, plotDepth: 12, floors: 1, bhk: 2, facing: 'S', vastu: false, budget: 5_000_000 });
+    const plan = generatePlan({ plotWidth: 10, plotDepth: 12, floors: 1, bhk: 2, facing: 'S', vastu: false, budget: 3_000_000 });
     const cost = estimateCost(plan);
     expect(cost.total).toBeGreaterThan(cost.construction);
     expect(cost.gst).toBeGreaterThan(0);

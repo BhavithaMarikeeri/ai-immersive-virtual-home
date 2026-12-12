@@ -1,5 +1,5 @@
-import { CATALOG, catalogBySku } from './catalog';
-import { bbox, coverageRatio, dist, ensureCCW, mul, norm, outwardNormal, pointInPoly, polygonsOverlapCount, rectPoly, sub } from './geometry';
+import { catalogBySku } from './catalog';
+import { add, bbox, closestOnSegment, coverageRatio, dist, ensureCCW, mul, norm, outwardNormal, pointInPoly, polygonsOverlapCount, rectPoly, sub } from './geometry';
 import { uid } from './ids';
 import { LETTER_NAME, STYLE_PRESETS } from './styles';
 import type {
@@ -206,22 +206,53 @@ export function deriveWalls(
   floors: FloorSpec[],
   facing: Facing = 'S',
 ): { walls: Wall[]; openings: Opening[]; entrance: PlanDocument['entrance'] } {
+  const floorVertices = new Map<number, Vec2[]>();
+  for (const room of rooms) {
+    const list = floorVertices.get(room.floor) ?? [];
+    for (const p of room.polygon) list.push(p);
+    floorVertices.set(room.floor, list);
+  }
+
   const groups = new Map<string, EdgeGroup>();
   for (const room of rooms) {
     const poly = room.polygon;
     const spec = floors.find((f) => f.level === room.floor);
     const base = spec?.elevation ?? room.floor * FLOOR_H;
     void base;
+    const verts = floorVertices.get(room.floor) ?? [];
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i];
       const b = poly[(i + 1) % poly.length];
-      if (dist(a, b) < 0.05) continue;
-      const key = edgeKey(a, b, room.floor);
-      const ordered = lexStart(a, b);
-      const g = groups.get(key) ?? { a: ordered.a, b: ordered.b, floor: room.floor, roomIds: [], balcony: true };
-      g.roomIds.push(room.id);
-      if (room.type !== 'balcony') g.balcony = false;
-      groups.set(key, g);
+      const edgeLen = dist(a, b);
+      if (edgeLen < 0.05) continue;
+      // Split collinear edges at T-junctions so shared walls match even when one room spans multiple adjacent rooms.
+      const ts: number[] = [0, 1];
+      const ab = sub(b, a);
+      for (const v of verts) {
+        const hit = closestOnSegment(v, a, b);
+        if (hit.d < 1e-3 && hit.t > 0.01 && hit.t < 0.99) {
+          ts.push(hit.t);
+        }
+      }
+      ts.sort((x, y) => x - y);
+      const uniqueTs: number[] = [0];
+      for (const t of ts) {
+        if (t - uniqueTs[uniqueTs.length - 1] > 0.01) uniqueTs.push(t);
+      }
+      if (1 - uniqueTs[uniqueTs.length - 1] <= 0.01) uniqueTs[uniqueTs.length - 1] = 1;
+      else uniqueTs.push(1);
+
+      for (let k = 0; k < uniqueTs.length - 1; k++) {
+        const sa = add(a, mul(ab, uniqueTs[k]));
+        const sb = add(a, mul(ab, uniqueTs[k + 1]));
+        if (dist(sa, sb) < 0.05) continue;
+        const key = edgeKey(sa, sb, room.floor);
+        const ordered = lexStart(sa, sb);
+        const g = groups.get(key) ?? { a: ordered.a, b: ordered.b, floor: room.floor, roomIds: [], balcony: true };
+        if (!g.roomIds.includes(room.id)) g.roomIds.push(room.id);
+        if (room.type !== 'balcony') g.balcony = false;
+        groups.set(key, g);
+      }
     }
   }
 

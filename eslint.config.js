@@ -13,6 +13,7 @@ export default tseslint.config(
       '**/*.d.ts',
       'apps/web/dev-dist/**',
       'apps/web/public/**',
+      '.github/**',
     ],
   },
   js.configs.recommended,
