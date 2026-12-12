@@ -6,8 +6,8 @@ Spec: see PROJECT_SPEC.md (section 10 = phases, section 11 = acceptance checklis
 - [x] Phase 2: Backend core (models, auth with refresh rotation, projects, autosave, catalog, seed, Swagger, tests). `npm run build`, `lint`, `test`, `seed` pass.
 - [x] Phase 3: Opening 3D intro + Landing page (blueprint loader, 360° villa reveal, water/trees/particles, scroll chapters, tilt cards, interactive sun strip, compare, gallery, FAQ). `npm run build` & `lint` pass.
 - [x] Phase 4: 2D floor plan editor (Konva CAD tools, multi-floor, 8 templates, AI plan generator, blueprint vision/CV trace + scale calibration, autosave, dashboard). `npm run build` & `lint` pass.
-- [~] Phase 5: 2D to 3D generator + 3D viewer + materials + furniture
-- [ ] Phase 6: Immersive walkthrough
+- [x] Phase 5: 2D to 3D generator + 3D viewer + PBR textures + materials + 6 style presets + furniture gizmos + collision/fit checker + 31 GLB exports + Catalog 3D preview. `npm run build` & `lint` pass.
+- [~] Phase 6: Immersive walkthrough (WASD + pointer lock + collision + interactive world + live build wheel + narrated tour + mobile joysticks + stereo/WebXR + photo/360)
 - [ ] Phase 7: Sun/environment + cost/BOM
 - [ ] Phase 8: AI engine (Groq + fallbacks, chat, voice)
 - [ ] Phase 9: What-if compare + analysis/accessibility
