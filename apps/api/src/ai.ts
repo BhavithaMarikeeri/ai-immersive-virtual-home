@@ -45,6 +45,7 @@ async function groqJson(prompt: string, model = config.groqModel): Promise<unkno
       const res = await client.chat.completions.create({
         model,
         temperature: 0.2,
+        max_tokens: 900,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: 'Reply with strict JSON only. No markdown.' },
