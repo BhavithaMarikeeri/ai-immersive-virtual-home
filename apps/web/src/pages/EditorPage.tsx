@@ -38,9 +38,10 @@ import {
   uid,
   type FurnitureInst,
   type RoomType,
+  type PlanDocument,
 } from '@aih/shared';
 import { Badge, Button, GlassCard, Input, Select } from '@/components/ui';
-import { autosaveProject } from '@/features/projects/projectApi';
+import { autosaveProject, createProject } from '@/features/projects/projectApi';
 import { AiPlanModal } from '@/features/floorplan2d/AiPlanModal';
 import { BlueprintModal } from '@/features/floorplan2d/BlueprintModal';
 import { PlanCanvas2D, type EditorTool } from '@/features/floorplan2d/PlanCanvas2D';
@@ -78,6 +79,7 @@ export function EditorPage() {
   const selectedFurnitureId = usePlanStore((s) => s.selectedFurnitureId);
 
   const setPlan = usePlanStore((s) => s.setPlan);
+  const loadPlan = usePlanStore((s) => s.loadPlan);
   const undo = usePlanStore((s) => s.undo);
   const redo = usePlanStore((s) => s.redo);
   const setSaving = usePlanStore((s) => s.setSaving);
@@ -95,12 +97,43 @@ export function EditorPage() {
   const [aiOpen, setAiOpen] = useState(false);
   const [bpOpen, setBpOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
-  const [traceLayer, setTraceLayer] = useState<{ url: string; widthM: number; depthM: number; opacity: number } | null>(null);
+  const [traceLayer, setTraceLayer] = useState<{
+    url: string;
+    widthM: number;
+    depthM: number;
+    opacity: number;
+  } | null>(null);
+
+  // Create a project when applying a blueprint for the first time.
+  async function applyBlueprintPlan(next: PlanDocument) {
+    try {
+      if (!projectId) {
+        const created = await createProject(
+          {
+            name: next.name || projectName || 'AI Future Home',
+            plan: next,
+            tags: ['blueprint'],
+          },
+          !user,
+        );
+
+        loadPlan(created.plan, created.id, created.name);
+        toast.success('Blueprint project created and saved!');
+      } else {
+        setPlan(next);
+        toast.success('Blueprint applied! Autosave started.');
+      }
+    } catch (error) {
+      console.error('Blueprint project save failed:', error);
+      toast.error('Could not save the blueprint project.');
+    }
+  }
 
   // Keyboard Undo/Redo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -110,6 +143,7 @@ export function EditorPage() {
         redo();
       }
     };
+
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [undo, redo]);
@@ -117,15 +151,20 @@ export function EditorPage() {
   // Debounced autosave
   useEffect(() => {
     if (!dirty || !projectId) return;
+
     const id = window.setTimeout(async () => {
       setSaving(true);
+
       try {
         await autosaveProject(projectId, { plan, name: projectName }, !user);
         markSaved();
-      } catch {
+      } catch (error) {
+        console.error('Autosave failed:', error);
         setSaving(false);
+        toast.error('Autosave failed. Please try again.');
       }
     }, 1800);
+
     return () => window.clearTimeout(id);
   }, [dirty, projectId, plan, projectName, user, setSaving, markSaved]);
 
@@ -137,7 +176,9 @@ export function EditorPage() {
   function addCatalogItem(sku: string) {
     const cat = CATALOG.find((c) => c.sku === sku);
     if (!cat) return;
+
     const floorSpec = plan.floors.find((f) => f.level === activeFloor);
+
     const inst: FurnitureInst = {
       id: uid('fur'),
       catalogId: cat.sku,
@@ -145,7 +186,11 @@ export function EditorPage() {
       category: cat.category,
       procedural: cat.procedural,
       floor: activeFloor,
-      position: { x: plan.plot.width / 2, y: floorSpec?.elevation ?? activeFloor * 3, z: plan.plot.depth / 2 },
+      position: {
+        x: plan.plot.width / 2,
+        y: floorSpec?.elevation ?? activeFloor * 3,
+        z: plan.plot.depth / 2,
+      },
       rotation: 0,
       scale: { x: 1, y: 1, z: 1 },
       dimensions: { ...cat.dimensions },
@@ -154,6 +199,7 @@ export function EditorPage() {
       price: cat.price,
       locked: false,
     };
+
     setPlan({ ...plan, furniture: [...plan.furniture, inst] });
     selectFurniture(inst.id);
     toast.success(`Placed ${cat.name}`);
@@ -162,10 +208,20 @@ export function EditorPage() {
   function addFloorLevel() {
     const nextLevel = plan.floors.length;
     if (nextLevel > 3) return toast.error('Maximum 4 floors');
+
     setPlan({
       ...plan,
-      floors: [...plan.floors, { level: nextLevel, name: `Level ${nextLevel + 1}`, elevation: nextLevel * 3, height: 3 }],
+      floors: [
+        ...plan.floors,
+        {
+          level: nextLevel,
+          name: `Level ${nextLevel + 1}`,
+          elevation: nextLevel * 3,
+          height: 3,
+        },
+      ],
     });
+
     setActiveFloor(nextLevel);
   }
 
@@ -175,21 +231,33 @@ export function EditorPage() {
       <div className="glass border-x-0 border-t-0 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-display font-semibold text-foam">{projectName}</span>
+
           <Badge tone={saving ? 'gold' : dirty ? 'muted' : 'ok'}>
             {saving ? 'Saving...' : dirty ? 'Unsaved' : projectId ? 'Autosaved' : 'Local Studio'}
           </Badge>
+
           <div className="flex items-center gap-1 ml-2">
             {plan.floors.map((f) => (
               <button
                 key={f.level}
                 type="button"
                 onClick={() => setActiveFloor(f.level)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium ${activeFloor === f.level ? 'bg-[#E8B86D] text-[#070B14]' : 'bg-white/5 text-mute hover:text-foam'}`}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
+                  activeFloor === f.level
+                    ? 'bg-[#E8B86D] text-[#070B14]'
+                    : 'bg-white/5 text-mute hover:text-foam'
+                }`}
               >
                 {f.name}
               </button>
             ))}
-            <button type="button" onClick={addFloorLevel} className="p-1.5 rounded-lg bg-white/5 text-mute hover:text-gold" title="Add floor">
+
+            <button
+              type="button"
+              onClick={addFloorLevel}
+              className="p-1.5 rounded-lg bg-white/5 text-mute hover:text-gold"
+              title="Add floor"
+            >
               <Plus className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -214,12 +282,25 @@ export function EditorPage() {
 
           <Button size="sm" variant="glass" onClick={undo} title={t('editor.undo')} icon={<Undo2 className="w-3.5 h-3.5" />} />
           <Button size="sm" variant="glass" onClick={redo} title={t('editor.redo')} icon={<Redo2 className="w-3.5 h-3.5" />} />
-          <Button size="sm" variant="glass" onClick={() => setBpOpen(true)} icon={<ScanLine className="w-3.5 h-3.5 text-teal" />}>
+
+          <Button
+            size="sm"
+            variant="glass"
+            onClick={() => setBpOpen(true)}
+            icon={<ScanLine className="w-3.5 h-3.5 text-teal" />}
+          >
             Sketch
           </Button>
-          <Button size="sm" variant="secondary" onClick={() => setAiOpen(true)} icon={<Sparkles className="w-3.5 h-3.5" />}>
+
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setAiOpen(true)}
+            icon={<Sparkles className="w-3.5 h-3.5" />}
+          >
             {t('editor.ai')}
           </Button>
+
           <Button
             size="sm"
             variant="glass"
@@ -231,10 +312,22 @@ export function EditorPage() {
           >
             {t('editor.furnish')}
           </Button>
-          <Button size="sm" variant={catalogOpen ? 'secondary' : 'glass'} onClick={() => setCatalogOpen((v) => !v)} icon={<Sofa className="w-3.5 h-3.5" />}>
+
+          <Button
+            size="sm"
+            variant={catalogOpen ? 'secondary' : 'glass'}
+            onClick={() => setCatalogOpen((v) => !v)}
+            icon={<Sofa className="w-3.5 h-3.5" />}
+          >
             Catalog
           </Button>
-          <Button size="sm" variant="primary" onClick={() => navigate('/viewer')} icon={<Box className="w-3.5 h-3.5" />}>
+
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => navigate('/viewer')}
+            icon={<Box className="w-3.5 h-3.5" />}
+          >
             {t('editor.generate')}
           </Button>
         </div>
@@ -251,7 +344,9 @@ export function EditorPage() {
                 type="button"
                 onClick={() => setTool(item.id)}
                 className={`flex flex-col items-center justify-center gap-1 rounded-xl p-2 text-[11px] font-medium transition ${
-                  tool === item.id ? 'bg-[#E8B86D] text-[#070B14]' : 'bg-white/5 text-mute hover:text-foam'
+                  tool === item.id
+                    ? 'bg-[#E8B86D] text-[#070B14]'
+                    : 'bg-white/5 text-mute hover:text-foam'
                 }`}
               >
                 {item.icon}
@@ -279,16 +374,41 @@ export function EditorPage() {
           <div className="space-y-2 pt-2 border-t border-line text-xs">
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-mute">Snap Grid (0.25m)</span>
-              <input type="checkbox" checked={snapGrid} onChange={(e) => setSnapGrid(e.target.checked)} className="accent-[#E8B86D]" />
+              <input
+                type="checkbox"
+                checked={snapGrid}
+                onChange={(e) => setSnapGrid(e.target.checked)}
+                className="accent-[#E8B86D]"
+              />
             </label>
+
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-mute">Ortho Lock</span>
-              <input type="checkbox" checked={orthoLock} onChange={(e) => setOrthoLock(e.target.checked)} className="accent-[#2EE6D6]" />
+              <input
+                type="checkbox"
+                checked={orthoLock}
+                onChange={(e) => setOrthoLock(e.target.checked)}
+                className="accent-[#2EE6D6]"
+              />
             </label>
+
             <div className="flex items-center gap-1 pt-1">
-              <Button size="sm" variant="glass" className="flex-1" onClick={() => setZoom((z) => Math.max(0.4, z - 0.15))} icon={<ZoomOut className="w-3.5 h-3.5" />} />
-              <Button size="sm" variant="glass" className="flex-1" onClick={() => setZoom((z) => Math.min(2.6, z + 0.15))} icon={<ZoomIn className="w-3.5 h-3.5" />} />
+              <Button
+                size="sm"
+                variant="glass"
+                className="flex-1"
+                onClick={() => setZoom((z) => Math.max(0.4, z - 0.15))}
+                icon={<ZoomOut className="w-3.5 h-3.5" />}
+              />
+              <Button
+                size="sm"
+                variant="glass"
+                className="flex-1"
+                onClick={() => setZoom((z) => Math.min(2.6, z + 0.15))}
+                icon={<ZoomIn className="w-3.5 h-3.5" />}
+              />
             </div>
+
             {traceLayer && (
               <div className="space-y-1 pt-2 border-t border-line">
                 <p className="text-gold font-medium">Trace Opacity</p>
@@ -301,7 +421,11 @@ export function EditorPage() {
                   onChange={(e) => setTraceLayer({ ...traceLayer, opacity: Number(e.target.value) })}
                   className="w-full accent-[#2EE6D6]"
                 />
-                <button type="button" onClick={() => setTraceLayer(null)} className="text-[#ff8b7a] hover:underline">
+                <button
+                  type="button"
+                  onClick={() => setTraceLayer(null)}
+                  className="text-[#ff8b7a] hover:underline"
+                >
                   Remove trace
                 </button>
               </div>
@@ -329,12 +453,20 @@ export function EditorPage() {
             onUpdatePlan={setPlan}
             onZoomChange={setZoom}
           />
+
           {catalogOpen && (
             <div className="border-t border-line glass p-3 max-h-48 overflow-y-auto">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-semibold text-gold">Click item to drop onto active floor</span>
-                <button type="button" onClick={() => setCatalogOpen(false)} className="text-xs text-mute hover:text-foam">Close</button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogOpen(false)}
+                  className="text-xs text-mute hover:text-foam"
+                >
+                  Close
+                </button>
               </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
                 {CATALOG.slice(0, 24).map((c) => (
                   <button
@@ -365,20 +497,31 @@ export function EditorPage() {
           {selectedRoom && (
             <div className="space-y-3">
               <h3 className="font-display text-sm font-semibold text-teal">Selected Room</h3>
+
               <Input
                 label="Room Name"
                 value={selectedRoom.name}
                 onChange={(e) =>
-                  setPlan({ ...plan, rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, name: e.target.value } : r)) })
+                  setPlan({
+                    ...plan,
+                    rooms: plan.rooms.map((r) =>
+                      r.id === selectedRoom.id ? { ...r, name: e.target.value } : r,
+                    ),
+                  })
                 }
               />
+
               <Select
                 label="Floor Material"
                 value={selectedRoom.materials.floor}
                 onChange={(e) =>
                   setPlan({
                     ...plan,
-                    rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, materials: { ...r.materials, floor: e.target.value } } : r)),
+                    rooms: plan.rooms.map((r) =>
+                      r.id === selectedRoom.id
+                        ? { ...r, materials: { ...r.materials, floor: e.target.value } }
+                        : r,
+                    ),
                   })
                 }
               >
@@ -386,6 +529,7 @@ export function EditorPage() {
                   <option key={f.id} value={f.id}>{f.label}</option>
                 ))}
               </Select>
+
               <div className="space-y-1">
                 <span className="text-xs text-mute">Wall Paint</span>
                 <div className="flex flex-wrap gap-1.5">
@@ -397,7 +541,11 @@ export function EditorPage() {
                       onClick={() =>
                         setPlan({
                           ...plan,
-                          rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, materials: { ...r.materials, wall: sw.hex } } : r)),
+                          rooms: plan.rooms.map((r) =>
+                            r.id === selectedRoom.id
+                              ? { ...r, materials: { ...r.materials, wall: sw.hex } }
+                              : r,
+                          ),
                         })
                       }
                       className="w-6 h-6 rounded-full border border-white/25"
@@ -406,13 +554,17 @@ export function EditorPage() {
                   ))}
                 </div>
               </div>
-              <p className="text-xs text-mute">Area: {formatArea(polygonArea(selectedRoom.polygon), units)}</p>
+
+              <p className="text-xs text-mute">
+                Area: {formatArea(polygonArea(selectedRoom.polygon), units)}
+              </p>
             </div>
           )}
 
           {selectedWall && (
             <div className="space-y-3">
               <h3 className="font-display text-sm font-semibold text-teal">Selected Wall</h3>
+
               <Input
                 label="Thickness (m)"
                 type="number"
@@ -421,9 +573,15 @@ export function EditorPage() {
                 max={0.45}
                 value={selectedWall.thickness}
                 onChange={(e) =>
-                  setPlan({ ...plan, walls: plan.walls.map((w) => (w.id === selectedWall.id ? { ...w, thickness: Number(e.target.value) } : w)) })
+                  setPlan({
+                    ...plan,
+                    walls: plan.walls.map((w) =>
+                      w.id === selectedWall.id ? { ...w, thickness: Number(e.target.value) } : w,
+                    ),
+                  })
                 }
               />
+
               <Input
                 label="Height (m)"
                 type="number"
@@ -432,7 +590,12 @@ export function EditorPage() {
                 max={4.5}
                 value={selectedWall.height}
                 onChange={(e) =>
-                  setPlan({ ...plan, walls: plan.walls.map((w) => (w.id === selectedWall.id ? { ...w, height: Number(e.target.value) } : w)) })
+                  setPlan({
+                    ...plan,
+                    walls: plan.walls.map((w) =>
+                      w.id === selectedWall.id ? { ...w, height: Number(e.target.value) } : w,
+                    ),
+                  })
                 }
               />
             </div>
@@ -441,6 +604,7 @@ export function EditorPage() {
           {selectedFurniture && (
             <div className="space-y-3">
               <h3 className="font-display text-sm font-semibold text-teal">{selectedFurniture.name}</h3>
+
               <Input
                 label="Rotation (deg)"
                 type="number"
@@ -450,17 +614,23 @@ export function EditorPage() {
                   setPlan({
                     ...plan,
                     furniture: plan.furniture.map((f) =>
-                      f.id === selectedFurniture.id ? { ...f, rotation: (Number(e.target.value) * Math.PI) / 180 } : f,
+                      f.id === selectedFurniture.id
+                        ? { ...f, rotation: (Number(e.target.value) * Math.PI) / 180 }
+                        : f,
                     ),
                   })
                 }
               />
+
               <Button
                 size="sm"
                 variant="danger"
                 className="w-full"
                 onClick={() => {
-                  setPlan({ ...plan, furniture: plan.furniture.filter((f) => f.id !== selectedFurniture.id) });
+                  setPlan({
+                    ...plan,
+                    furniture: plan.furniture.filter((f) => f.id !== selectedFurniture.id),
+                  });
                   selectFurniture(null);
                 }}
               >
@@ -480,12 +650,17 @@ export function EditorPage() {
         </aside>
       </div>
 
-      <AiPlanModal open={aiOpen} onClose={() => setAiOpen(false)} onApply={(next) => setPlan(next)} />
+      <AiPlanModal
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        onApply={(next) => setPlan(next)}
+      />
+
       <BlueprintModal
         open={bpOpen}
         onClose={() => setBpOpen(false)}
         currentPlan={plan}
-        onApplyPlan={(next) => setPlan(next)}
+        onApplyPlan={applyBlueprintPlan}
         onAttachTrace={setTraceLayer}
       />
     </div>

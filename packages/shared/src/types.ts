@@ -23,7 +23,8 @@ export type RoomType =
   | 'balcony'
   | 'garage'
   | 'utility'
-  | 'corridor';
+  | 'corridor'
+  | 'porch';
 
 export interface Vec2 {
   x: number;

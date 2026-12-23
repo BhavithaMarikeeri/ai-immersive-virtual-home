@@ -12,6 +12,7 @@ export const ROOM_COLORS: Record<RoomType, string> = {
   garage: '#B7B1A8',
   utility: '#C4B6A0',
   corridor: '#D9D3C7',
+  porch: '#B8A089',
 };
 
 export const ROOM_NAMES: Record<RoomType, { en: string; kn: string }> = {
@@ -26,6 +27,7 @@ export const ROOM_NAMES: Record<RoomType, { en: string; kn: string }> = {
   garage: { en: 'Garage', kn: 'ಗ್ಯಾರೇಜ್' },
   utility: { en: 'Utility', kn: 'ಉಪಯುಕ್ತ ಕೋಣೆ' },
   corridor: { en: 'Corridor', kn: 'ನಡೆದಾರಿ' },
+  porch: { en: 'Porch', kn: 'ಮುಂಭಾಗದ ಜಗಲಿ' },
 };
 
 export const LETTER_NAME: Record<string, { en: string; kn: string; type: RoomType }> = {

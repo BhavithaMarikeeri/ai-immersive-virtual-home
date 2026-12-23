@@ -35,6 +35,7 @@ const ROOM_FILL: Record<RoomType, string> = {
   garage: 'rgba(150, 160, 175, 0.18)',
   utility: 'rgba(160, 175, 190, 0.16)',
   corridor: 'rgba(200, 210, 225, 0.12)',
+  porch: '#B8A089',
 };
 
 interface PlanCanvas2DProps {
