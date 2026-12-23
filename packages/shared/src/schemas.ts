@@ -1,7 +1,18 @@
 import { z } from 'zod';
 
 export const roomTypeSchema = z.enum([
-  'living', 'bedroom', 'kitchen', 'bathroom', 'dining', 'study', 'pooja', 'balcony', 'garage', 'utility', 'corridor',
+  'living',
+  'bedroom',
+  'kitchen',
+  'bathroom',
+  'dining',
+  'study',
+  'pooja',
+  'balcony',
+  'garage',
+  'utility',
+  'corridor',
+  'porch',
 ]);
 
 export const facingSchema = z.enum(['N', 'E', 'S', 'W']);
