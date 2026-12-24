@@ -49,6 +49,8 @@ export const forgotSchema = z.object({ email: z.string().email() });
 export const resetSchema = z.object({ token: z.string().min(10), password: registerSchema.shape.password });
 
 export const aiRectSchema = z.object({
+  floors: z.number().int().min(1).max(4).optional(),
+
   rooms: z.array(z.object({
     type: roomTypeSchema,
     name: z.string().optional(),
@@ -56,8 +58,8 @@ export const aiRectSchema = z.object({
     y: z.number(),
     w: z.number().positive(),
     h: z.number().positive(),
-    floor: z.number().int().min(0).max(4).optional(),
-  })).min(1).max(40),
+    floor: z.number().int().min(1).max(4).default(1),
+  })).min(1).max(100),
 });
 
 export const prefsSchema = z.object({

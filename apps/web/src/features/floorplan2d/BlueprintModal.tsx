@@ -7,17 +7,19 @@ import { api } from '@/lib/api';
 
 interface DetectedBox {
   type: RoomType;
+  name?: string;
   x: number;
   y: number;
   w: number;
   h: number;
+  floor: number;
 }
 
 /**
  * Deterministic client-side computer vision pass (Sobel edge + grid projection)
  * used whenever Groq Vision is unavailable or offline.
  */
-async function clientCvDetect(imgUrl: string, targetW: number, targetD: number): Promise<DetectedBox[]> {
+/**async function clientCvDetect(imgUrl: string, targetW: number, targetD: number): Promise<DetectedBox[]> {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   await new Promise<void>((res, rej) => {
@@ -74,7 +76,7 @@ function findStrongPeak(arr: Float32Array, from: number, to: number): number {
     }
   }
   return bestIdx;
-}
+}**/
 
 export function BlueprintModal({
   open,
@@ -90,42 +92,65 @@ export function BlueprintModal({
   onAttachTrace: (trace: { url: string; widthM: number; depthM: number; opacity: number }) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string>('');
-  const [detected, setDetected] = useState<DetectedBox[]>([]);
-  const [knownMeters, setKnownMeters] = useState('10');
-  const [sourceNote, setSourceNote] = useState('');
+const [previewUrl, setPreviewUrl] = useState('');
+const [detected, setDetected] = useState<DetectedBox[]>([]);
+const [detectedFloors, setDetectedFloors] = useState(1);
+const [knownMeters, setKnownMeters] = useState('10');
+const [sourceNote, setSourceNote] = useState('');
 
   async function handleFile(file: File | undefined) {
-    if (!file) return;
-    setBusy(true);
-    const localUrl = URL.createObjectURL(file);
-    setPreviewUrl(localUrl);
-    try {
-      const fd = new FormData();
-      fd.append('image', file);
-      const res = await api<{ source: string; raw?: string; note?: string; imageUrl: string }>('/api/v1/ai/parse-blueprint', {
-        method: 'POST',
-        body: fd,
-      });
-      if (res.source === 'groq' && res.raw) {
-        const parsed = aiRectSchema.safeParse(JSON.parse(res.raw));
-        if (parsed.success) {
-          setDetected(parsed.data.rooms);
-          setSourceNote('Groq Vision extracted rooms — review and apply or attach trace.');
-          return;
-        }
-      }
-      const boxes = await clientCvDetect(localUrl, currentPlan.plot.width, currentPlan.plot.depth);
-      setDetected(boxes);
-      setSourceNote(res.note ?? 'Client edge-projection CV detected layout zones. Calibrate width below.');
-    } catch {
-      const boxes = await clientCvDetect(localUrl, currentPlan.plot.width, currentPlan.plot.depth);
-      setDetected(boxes);
-      setSourceNote('Offline CV edge pass generated editable zones + trace overlay.');
-    } finally {
-      setBusy(false);
+  if (!file) return;
+
+  setBusy(true);
+  setDetected([]);
+  setDetectedFloors(1);
+  setSourceNote('');
+
+  const localUrl = URL.createObjectURL(file);
+  setPreviewUrl(localUrl);
+
+  try {
+    const fd = new FormData();
+    fd.append('image', file);
+
+    const res = await api<{
+      source: string;
+      raw?: string;
+      note?: string;
+      imageUrl: string;
+    }>('/api/v1/ai/parse-blueprint', {
+      method: 'POST',
+      body: fd,
+    });
+
+    if (res.source !== 'groq' || !res.raw) {
+      throw new Error(res.note ?? 'Groq Vision did not extract the blueprint.');
     }
+
+    const parsed = aiRectSchema.safeParse(JSON.parse(res.raw));
+
+    if (!parsed.success) {
+      throw new Error('Invalid room data returned by Groq.');
+    }
+
+    const rooms = parsed.data.rooms;
+    const floors = parsed.data.floors ?? Math.max(
+      ...rooms.map((room) => room.floor),
+    );
+
+    setDetected(rooms);
+    setDetectedFloors(floors);
+    setSourceNote(`Groq Vision detected ${rooms.length} rooms across ${floors} floor(s). Review before applying.`);
+  } catch (error) {
+    setDetected([]);
+    setSourceNote(
+      error instanceof Error ? error.message : 'Blueprint extraction failed.',
+    );
+    toast.error('Could not extract blueprint. Try again with a clearer image.');
+  } finally {
+    setBusy(false);
   }
+}
 
   return (
     <Modal open={open} onClose={onClose} title="Import Blueprint / Hand Sketch" maxWidth="max-w-2xl">
@@ -191,7 +216,7 @@ export function BlueprintModal({
                     const next = rectsToPlan(detected, {
                       plotWidth: Math.max(4, Number(knownMeters) || currentPlan.plot.width),
                       plotDepth: currentPlan.plot.depth,
-                      floors: 1,
+                      floors: detectedFloors,
                       bhk: Math.max(1, detected.filter((d) => d.type === 'bedroom').length),
                       facing: currentPlan.facing,
                       vastu: currentPlan.vastu,

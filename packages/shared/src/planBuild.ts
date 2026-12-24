@@ -961,7 +961,7 @@ export function rectsToPlan(
       nameKn: meta.kn,
       type: r.type,
       polygon: ensureCCW(rectPoly(r.x, r.y, r.w, r.h)),
-      floor: r.floor ?? 0,
+      floor: Math.max(0, (r.floor ?? 1) - 1),
       materials: {
         wall: preset.wall,
         floor: preset.floor,

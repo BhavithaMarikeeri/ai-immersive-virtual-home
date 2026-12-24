@@ -1,0 +1,70 @@
+﻿diff --git a/packages/shared/src/geometry.ts b/packages/shared/src/geometry.ts
+index d5c4173..1755579 100644
+--- a/packages/shared/src/geometry.ts
++++ b/packages/shared/src/geometry.ts
+@@ -165,14 +165,64 @@ export function coverageRatio(polys: Vec2[][], width: number, depth: number, ste
+   }
+   return total ? hit / total : 0;
+ }
++function orientation(a: Vec2, b: Vec2, c: Vec2): number {
++  return (b.x - a.x) * (c.y - a.y) -
++    (b.y - a.y) * (c.x - a.x);
++}
++
++function properSegmentsIntersect(
++  a: Vec2,
++  b: Vec2,
++  c: Vec2,
++  d: Vec2,
++): boolean {
++  const o1 = orientation(a, b, c);
++  const o2 = orientation(a, b, d);
++  const o3 = orientation(c, d, a);
++  const o4 = orientation(c, d, b);
++
++  return (
++    ((o1 > 1e-8 && o2 < -1e-8) || (o1 < -1e-8 && o2 > 1e-8)) &&
++    ((o3 > 1e-8 && o4 < -1e-8) || (o3 < -1e-8 && o4 > 1e-8))
++  );
++}
++
++function polygonsOverlap(a: Vec2[], b: Vec2[]): boolean {
++  if (a.length < 3 || b.length < 3) return false;
++  if (!aabbOverlap(a, b)) return false;
++
++  // Check whether any edges cross through each other.
++  for (let i = 0; i < a.length; i++) {
++    const a1 = a[i];
++    const a2 = a[(i + 1) % a.length];
++
++    for (let j = 0; j < b.length; j++) {
++      const b1 = b[j];
++      const b2 = b[(j + 1) % b.length];
++
++      if (properSegmentsIntersect(a1, a2, b1, b2)) {
++        return true;
++      }
++    }
++  }
++
++  // Check whether one polygon is inside the other.
++  return a.some((p) => pointInPoly(p, b)) ||
++    b.some((p) => pointInPoly(p, a));
++}
+ 
+ export function polygonsOverlapCount(polys: Vec2[][], floorIds: number[]): number {
+   let n = 0;
++
+   for (let i = 0; i < polys.length; i++) {
+     for (let j = i + 1; j < polys.length; j++) {
+       if (floorIds[i] !== floorIds[j]) continue;
+-      if (aabbOverlap(polys[i], polys[j])) n += 1;
++
++      if (polygonsOverlap(polys[i], polys[j])) {
++        n += 1;
++      }
+     }
+   }
++
+   return n;
+ }
