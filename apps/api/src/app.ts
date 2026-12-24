@@ -124,7 +124,20 @@ export function createApp(db: Store = store) {
   app.set('trust proxy', 1);
   app.use(requestId);
   app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(cors({ origin: config.clientOrigin.split(',').map((s) => s.trim()), credentials: true }));
+  app.use(cors({
+  origin: [
+    'https://ai-immersive-virtual-home.vercel.app',
+    'http://localhost:5173',
+  ],
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Requested-With',
+  ],
+  optionsSuccessStatus: 204,
+}));
   app.use(compression());
   app.use(cookieParser());
   app.use(express.json({ limit: '25mb' }));
