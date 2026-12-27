@@ -47,11 +47,12 @@ import {
   uid,
   type Facing,
   type FurnitureInst,
+  type PlanDocument,
   type Room,
   type RoomType,
 } from '@aih/shared';
 import { Badge, Button, GlassCard, Input, Select } from '@/components/ui';
-import { autosaveProject } from '@/features/projects/projectApi';
+import { autosaveProject, createProject } from '@/features/projects/projectApi';
 import { AiPlanModal } from '@/features/floorplan2d/AiPlanModal';
 import { BlueprintModal } from '@/features/floorplan2d/BlueprintModal';
 import { PlanCanvas2D, type EditorTool } from '@/features/floorplan2d/PlanCanvas2D';
@@ -89,6 +90,7 @@ export function EditorPage() {
   const selectedFurnitureId = usePlanStore((s) => s.selectedFurnitureId);
 
   const setPlan = usePlanStore((s) => s.setPlan);
+  const loadPlan = usePlanStore((s) => s.loadPlan);
   const undo = usePlanStore((s) => s.undo);
   const redo = usePlanStore((s) => s.redo);
   const setSaving = usePlanStore((s) => s.setSaving);
@@ -109,6 +111,29 @@ export function EditorPage() {
   const [traceLayer, setTraceLayer] = useState<{ url: string; widthM: number; depthM: number; opacity: number } | null>(null);
   const [labelDraft, setLabelDraft] = useState('Note');
   const [copiedRoom, setCopiedRoom] = useState<Room | null>(null);
+    async function applyBlueprintPlan(next: PlanDocument) {
+    try {
+      if (!projectId) {
+        const created = await createProject(
+          {
+            name: next.name || projectName || 'AI Future Home',
+            plan: next,
+            tags: ['blueprint'],
+          },
+          !user,
+        );
+
+        loadPlan(created.plan, created.id, created.name);
+        toast.success('Blueprint project created and saved!');
+      } else {
+        setPlan(next);
+        toast.success('Blueprint applied! Autosave started.');
+      }
+    } catch (error) {
+      console.error('Blueprint project save failed:', error);
+      toast.error('Could not save the blueprint project.');
+    }
+  }
 
   // Keyboard Undo/Redo
   useEffect(() => {
@@ -757,7 +782,7 @@ export function EditorPage() {
         open={bpOpen}
         onClose={() => setBpOpen(false)}
         currentPlan={plan}
-        onApplyPlan={(next) => setPlan(next)}
+        onApplyPlan={applyBlueprintPlan}
         onAttachTrace={setTraceLayer}
       />
     </div>

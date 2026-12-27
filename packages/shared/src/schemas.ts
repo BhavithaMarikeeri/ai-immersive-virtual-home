@@ -4,7 +4,7 @@ import { z } from 'zod';
 export const MAX_FLOORS = 10;
 
 export const roomTypeSchema = z.enum([
-  'living', 'bedroom', 'kitchen', 'bathroom', 'dining', 'study', 'pooja', 'balcony', 'garage', 'utility', 'corridor',
+  'living', 'bedroom', 'kitchen', 'bathroom', 'dining', 'study', 'pooja', 'balcony', 'porch','garage', 'utility', 'corridor',
 ]);
 
 export const facingSchema = z.enum(['N', 'E', 'S', 'W']);
@@ -50,6 +50,7 @@ export const forgotSchema = z.object({ email: z.string().trim().email('Enter a v
 export const resetSchema = z.object({ token: z.string().min(10, 'Invalid reset token'), password: registerSchema.shape.password });
 
 export const aiRectSchema = z.object({
+  floors: z.number().int().min(1).max(MAX_FLOORS).optional(),
   rooms: z.array(z.object({
     type: roomTypeSchema,
     name: z.string().optional(),
