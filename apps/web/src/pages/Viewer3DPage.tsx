@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as THREE from 'three';
 import { Canvas } from '@react-three/fiber';
-import { Line, OrbitControls, Text } from '@react-three/drei';
+import { AdaptiveDpr, Line, OrbitControls, PerformanceMonitor, Text } from '@react-three/drei';
 import type { OrbitControls as OrbitImpl } from 'three-stdlib';
 import toast from 'react-hot-toast';
 import {
@@ -35,6 +35,7 @@ import {
   formatLakhCrore,
   pointInPoly,
   uid,
+  type Facing,
   type FurnitureInst,
   type RoofType,
   type StyleName,
@@ -75,6 +76,8 @@ export function Viewer3DPage() {
   const [buildProgress, setBuildProgress] = useState(1);
   const [searchCat, setSearchCat] = useState('');
   const [fitSku, setFitSku] = useState('sofa-3');
+  const [lightPreset, setLightPreset] = useState<'morning' | 'afternoon' | 'evening' | 'night'>('afternoon');
+  const [lowPerf, setLowPerf] = useState(false);
 
   // Autosave two-way edits
   useEffect(() => {
@@ -132,6 +135,56 @@ export function Viewer3DPage() {
   const selectedFurniture = plan.furniture.find((f) => f.id === selectedFurnitureId);
   const selectedWall = plan.walls.find((w) => w.id === selectedWallId);
 
+  function updateCeilingHeight(nextH: number) {
+    const h = Math.max(2.4, Math.min(5.0, nextH));
+    let elev = 0;
+    const nextFloors = plan.floors.map((f) => {
+      const updated = { ...f, elevation: elev, height: h };
+      elev += h;
+      return updated;
+    });
+    const floorElev = new Map(nextFloors.map((f) => [f.level, f]));
+    setPlan({
+      ...plan,
+      floors: nextFloors,
+      walls: plan.walls.map((w) => {
+        const fs = floorElev.get(w.floor);
+        return { ...w, base: fs?.elevation ?? w.base, height: w.kind === 'railing' ? w.height : h };
+      }),
+      furniture: plan.furniture.map((it) => ({ ...it, position: { ...it.position, y: floorElev.get(it.floor)?.elevation ?? it.position.y } })),
+      lights: plan.lights.map((l) => {
+        const fs = floorElev.get(l.floor);
+        return { ...l, position: { ...l.position, y: (fs?.elevation ?? 0) + h - 0.12 } };
+      }),
+    });
+  }
+
+  function updateWallThickness(extThick: number) {
+    const t = Math.max(0.1, Math.min(0.45, extThick));
+    setPlan({
+      ...plan,
+      walls: plan.walls.map((w) => ({
+        ...w,
+        thickness: w.roomIds.length < 2 ? t : Math.max(0.08, Number((t * 0.56).toFixed(2))),
+      })),
+    });
+  }
+
+  function snapFurnitureInsideRoom(item: FurnitureInst) {
+    const room = plan.rooms.find((r) => r.id === item.roomId) ?? plan.rooms.find((r) => r.floor === item.floor);
+    if (!room) return;
+    const b = bbox(room.polygon);
+    const hw = (item.dimensions.w * item.scale.x) / 2 + 0.08;
+    const hd = (item.dimensions.d * item.scale.z) / 2 + 0.08;
+    const x = Math.max(b.minX + hw, Math.min(b.maxX - hw, item.position.x));
+    const z = Math.max(b.minY + hd, Math.min(b.maxY - hd, item.position.z));
+    setPlan({
+      ...plan,
+      furniture: plan.furniture.map((f) => (f.id === item.id ? { ...f, roomId: room.id, position: { ...f.position, x: Number(x.toFixed(2)), z: Number(z.toFixed(2)) } } : f)),
+    });
+    toast.success(`Centered "${item.name}" inside ${room.name}`);
+  }
+
   const fitResult = useMemo(() => {
     const item = CATALOG.find((c) => c.sku === fitSku);
     if (!item || !activeRoom) return null;
@@ -186,18 +239,44 @@ export function Viewer3DPage() {
     selectFurniture(inst.id);
   }
 
-  function setCameraPreset(preset: 'iso' | 'top' | 'front' | 'court') {
+  function setCameraPreset(preset: 'iso' | 'perspective' | 'top' | 'front' | 'side' | 'exterior' | 'dollhouse') {
     const ctrl = controlsRef.current;
     if (!ctrl) return;
     const cx = plan.plot.width / 2;
     const cz = plan.plot.depth / 2;
+    const span = Math.max(plan.plot.width, plan.plot.depth);
     ctrl.target.set(cx, 1.4, cz);
-    if (preset === 'iso') ctrl.object.position.set(cx + 12, 10, cz + 12);
-    if (preset === 'top') ctrl.object.position.set(cx, 22, cz + 0.01);
-    if (preset === 'front') ctrl.object.position.set(cx, 3.2, cz + 14);
-    if (preset === 'court') ctrl.object.position.set(cx - 8, 5, cz - 8);
+    if (preset === 'iso') {
+      setCut(12);
+      ctrl.object.position.set(cx + span * 0.95, span * 0.72, cz + span * 0.95);
+    } else if (preset === 'perspective') {
+      setCut(12);
+      ctrl.object.position.set(cx + span * 0.65, 3.8, cz + span * 0.85);
+    } else if (preset === 'top') {
+      ctrl.object.position.set(cx, span * 1.65, cz + 0.01);
+    } else if (preset === 'front') {
+      setCut(12);
+      ctrl.object.position.set(cx, 3.4, cz + span * 1.25);
+    } else if (preset === 'side') {
+      setCut(12);
+      ctrl.object.position.set(cx + span * 1.25, 3.6, cz);
+    } else if (preset === 'exterior') {
+      setCut(12);
+      setFloorOnly(null);
+      ctrl.object.position.set(cx - span * 0.95, 5.2, cz + span * 1.15);
+    } else if (preset === 'dollhouse') {
+      setCut(2.65);
+      ctrl.object.position.set(cx + span * 0.75, span * 1.05, cz + span * 0.85);
+    }
     ctrl.update();
   }
+
+  const lightingConfig = {
+    morning: { bg: '#c9ddec', amb: 0.52, hemiTop: '#ffe8c2', hemiBot: '#35495e', dirPos: [22, 9, 6] as [number, number, number], dirInt: 1.55, dirCol: '#ffd9a8', lamps: false },
+    afternoon: { bg: '#95bddf', amb: 0.62, hemiTop: '#fff5e4', hemiBot: '#2f4550', dirPos: [10, 24, 12] as [number, number, number], dirInt: 1.85, dirCol: '#fff8ec', lamps: false },
+    evening: { bg: '#3e3044', amb: 0.36, hemiTop: '#ffaa6d', hemiBot: '#1d2233', dirPos: [-20, 7, 10] as [number, number, number], dirInt: 1.25, dirCol: '#ff9e5e', lamps: true },
+    night: { bg: '#070c18', amb: 0.2, hemiTop: '#2a3d66', hemiBot: '#0f1624', dirPos: [-12, 18, -10] as [number, number, number], dirInt: 0.4, dirCol: '#8daed8', lamps: true },
+  }[lightPreset];
 
   function saveScreenshot() {
     const canvas = canvasWrapRef.current?.querySelector('canvas');
@@ -249,11 +328,17 @@ export function Viewer3DPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['iso', 'top', 'front', 'court'] as const).map((p) => (
+          {(['iso', 'perspective', 'top', 'front', 'side', 'exterior', 'dollhouse'] as const).map((p) => (
             <Button key={p} size="sm" variant="glass" onClick={() => setCameraPreset(p)}>
-              {p === 'iso' ? 'Iso' : p === 'top' ? 'Top' : p === 'front' ? 'Front' : 'Angle'}
+              {p.charAt(0).toUpperCase() + p.slice(1)}
             </Button>
           ))}
+          <Select aria-label="Lighting preset" value={lightPreset} onChange={(e) => setLightPreset(e.target.value as typeof lightPreset)} className="h-8 py-0 text-xs w-28">
+            <option value="morning">Morning</option>
+            <option value="afternoon">Afternoon</option>
+            <option value="evening">Evening</option>
+            <option value="night">Night</option>
+          </Select>
           <Button size="sm" variant={measureMode ? 'secondary' : 'glass'} onClick={() => { setMeasureMode((v) => !v); setMeasurePts([]); }} icon={<Ruler className="w-3.5 h-3.5" />}>
             Measure
           </Button>
@@ -311,6 +396,50 @@ export function Viewer3DPage() {
               <option value="flat">Flat Terrace</option>
               <option value="gable">Gable Pitched</option>
               <option value="hip">Hip Roof</option>
+            </Select>
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-line">
+              <Input
+                label="Plot W (m)"
+                type="number"
+                step={0.5}
+                min={4}
+                max={80}
+                value={Number(plan.plot.width.toFixed(1))}
+                onChange={(e) => setPlan({ ...plan, plot: { ...plan.plot, width: Math.max(4, Number(e.target.value) || plan.plot.width) } })}
+              />
+              <Input
+                label="Plot D (m)"
+                type="number"
+                step={0.5}
+                min={4}
+                max={80}
+                value={Number(plan.plot.depth.toFixed(1))}
+                onChange={(e) => setPlan({ ...plan, plot: { ...plan.plot, depth: Math.max(4, Number(e.target.value) || plan.plot.depth) } })}
+              />
+              <Input
+                label="Ceiling H (m)"
+                type="number"
+                step={0.1}
+                min={2.4}
+                max={5.0}
+                value={Number((plan.floors[0]?.height ?? 3).toFixed(1))}
+                onChange={(e) => updateCeilingHeight(Number(e.target.value) || 3)}
+              />
+              <Input
+                label="Wall Thick (m)"
+                type="number"
+                step={0.02}
+                min={0.1}
+                max={0.45}
+                value={Number((plan.walls.find((w) => w.roomIds.length < 2)?.thickness ?? 0.23).toFixed(2))}
+                onChange={(e) => updateWallThickness(Number(e.target.value) || 0.23)}
+              />
+            </div>
+            <Select label="Facing" value={plan.facing} onChange={(e) => setPlan({ ...plan, facing: e.target.value as Facing })}>
+              <option value="N">North</option>
+              <option value="E">East</option>
+              <option value="S">South</option>
+              <option value="W">West</option>
             </Select>
           </div>
 
@@ -417,17 +546,29 @@ export function Viewer3DPage() {
 
         {/* Center 3D Viewport */}
         <div ref={canvasWrapRef} className="relative bg-[#070b14] min-h-[540px]">
-          <Canvas shadows gl={{ preserveDrawingBuffer: true }} dpr={[1, 1.5]} camera={{ position: [14, 10, 14], fov: 45 }}>
-            <color attach="background" args={['#09101d']} />
-            <ambientLight intensity={0.55} />
-            <hemisphereLight args={['#ffe4b5', '#1d2d44', 0.45]} />
-            <directionalLight position={[16, 20, 12]} intensity={1.65} castShadow shadow-mapSize-width={1024} shadow-mapSize-height={1024} />
+          <Canvas shadows={!lowPerf} gl={{ preserveDrawingBuffer: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.04 }} dpr={[1, lowPerf ? 1 : 1.5]} camera={{ position: [14, 10, 14], fov: 45 }}>
+            <AdaptiveDpr pixelated />
+            <PerformanceMonitor onDecline={() => setLowPerf(true)} />
+            <color attach="background" args={[lightingConfig.bg]} />
+            <fog attach="fog" args={[lightingConfig.bg, 26, 68]} />
+            <ambientLight intensity={lightingConfig.amb} />
+            <hemisphereLight args={[lightingConfig.hemiTop, lightingConfig.hemiBot, 0.55]} />
+            <directionalLight
+              position={lightingConfig.dirPos}
+              intensity={lightingConfig.dirInt}
+              color={lightingConfig.dirCol}
+              castShadow={!lowPerf}
+              shadow-mapSize-width={1024}
+              shadow-mapSize-height={1024}
+              shadow-bias={-0.0005}
+            />
             <HouseView
               plan={plan}
               cut={cut}
               explode={explode}
               floorOnly={floorOnly}
               showCeilings={showCeilings}
+              lampsOn={lightingConfig.lamps}
               buildProgress={buildProgress}
               selectedRoomId={selectedRoomId}
               selectedWallId={selectedWallId}
@@ -498,6 +639,89 @@ export function Viewer3DPage() {
                   Scale
                 </Button>
               </div>
+              <Select
+                label="Swap Model"
+                value={selectedFurniture.catalogId}
+                onChange={(e) => {
+                  const cat = CATALOG.find((c) => c.sku === e.target.value);
+                  if (!cat) return;
+                  setPlan({
+                    ...plan,
+                    furniture: plan.furniture.map((f) =>
+                      f.id === selectedFurniture.id
+                        ? { ...f, catalogId: cat.sku, name: cat.name, procedural: cat.procedural, dimensions: { ...cat.dimensions }, price: cat.price, color: cat.color }
+                        : f,
+                    ),
+                  });
+                  toast.success(`Swapped to ${cat.name}`);
+                }}
+              >
+                {CATALOG.filter((c) => c.category === selectedFurniture.category).map((c) => (
+                  <option key={c.sku} value={c.sku}>{c.name} ({formatLakhCrore(c.price)})</option>
+                ))}
+              </Select>
+              <div className="grid grid-cols-2 gap-2">
+                <Select
+                  label="Material"
+                  value={selectedFurniture.material}
+                  onChange={(e) =>
+                    setPlan({
+                      ...plan,
+                      furniture: plan.furniture.map((f) => (f.id === selectedFurniture.id ? { ...f, material: e.target.value } : f)),
+                    })
+                  }
+                >
+                  {['wood', 'oak', 'walnut', 'fabric', 'leather', 'marble', 'metal', 'glass'].map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </Select>
+                <Input
+                  label="Rotate (°)"
+                  type="number"
+                  step={15}
+                  value={Math.round((selectedFurniture.rotation * 180) / Math.PI)}
+                  onChange={(e) =>
+                    setPlan({
+                      ...plan,
+                      furniture: plan.furniture.map((f) =>
+                        f.id === selectedFurniture.id ? { ...f, rotation: (Number(e.target.value) * Math.PI) / 180 } : f,
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {['#C4A574', '#6B4A32', '#1C2838', '#E7E2DC', '#8C3A32', '#6E8F62', '#D8B27A', '#3B424D'].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() =>
+                      setPlan({
+                        ...plan,
+                        furniture: plan.furniture.map((f) => (f.id === selectedFurniture.id ? { ...f, color: hex } : f)),
+                      })
+                    }
+                    className="w-5 h-5 rounded-full border border-white/25"
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  />
+                ))}
+                <input
+                  type="color"
+                  aria-label="Custom furniture color"
+                  value={selectedFurniture.color}
+                  onChange={(e) =>
+                    setPlan({
+                      ...plan,
+                      furniture: plan.furniture.map((f) => (f.id === selectedFurniture.id ? { ...f, color: e.target.value } : f)),
+                    })
+                  }
+                  className="w-5 h-5 rounded-full bg-transparent cursor-pointer"
+                />
+              </div>
+              <Button size="sm" variant="secondary" className="w-full" onClick={() => snapFurnitureInsideRoom(selectedFurniture)}>
+                Fit Inside Room Bounds
+              </Button>
               <div className="grid grid-cols-2 gap-2">
                 <Button
                   size="sm"

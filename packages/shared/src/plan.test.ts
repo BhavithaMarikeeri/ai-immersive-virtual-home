@@ -5,7 +5,8 @@ import { applyCommand, parseCommand } from './commands';
 import { estimateCost } from './cost';
 import { formatLakhCrore } from './format';
 import { bomToCsv, planToDxf } from './io';
-import { generatePlan, templateInputs, validatePlan } from './planBuild';
+import { MAX_FLOORS, blueprintExtractionSchema } from './schemas';
+import { blueprintExtractionToPlan, generatePlan, templateInputs, validatePlan } from './planBuild';
 import { analyseSun } from './sun';
 
 describe('plan generator', () => {
@@ -63,5 +64,46 @@ describe('catalog, cost, sun, commands', () => {
     const next = applyCommand(plan, cmd!);
     expect(next.rooms.find((r) => r.type === 'bedroom')?.materials.wall).toBe('#B7C4B2');
     expect(parseCommand('ವಾಸದ ಕೋಣೆ ದೊಡ್ಡದು ಮಾಡು')?.type).toBe('resize-room');
+  });
+
+  it('supports configurable multi-floor plans and blueprint extraction mapping', () => {
+    const plan5 = generatePlan({ plotWidth: 10, plotDepth: 12, floors: 5, bhk: 2, facing: 'E', vastu: false, budget: 25_000_000 });
+    expect(plan5.floors).toHaveLength(5);
+    expect(plan5.floors.length).toBeLessThanOrEqual(MAX_FLOORS);
+    expect(plan5.rooms.some((r) => r.floor === 4)).toBe(true);
+
+    const parsed = blueprintExtractionSchema.parse({
+      floorCount: 2,
+      orientation: 'E',
+      unit: 'm',
+      defaultWallThicknessM: 0.22,
+      floors: [
+        { level: 0, name: 'Ground', heightM: 3.1, confidence: 0.9 },
+        { level: 1, name: 'First Floor', heightM: 3.0, confidence: 0.85 },
+      ],
+      rooms: [
+        { name: 'Living Hall', type: 'living', floor: 0, x: 0, y: 0, w: 5, h: 4, confidence: 0.92 },
+        { name: 'Kitchen', type: 'kitchen', floor: 0, x: 5, y: 0, w: 4, h: 4, confidence: 0.88 },
+        { name: 'Master Suite', type: 'bedroom', floor: 1, x: 0, y: 0, w: 5, h: 4, confidence: 0.8 },
+      ],
+      stairs: [{ floor: 0, x: 4, y: 0.5, w: 1.1, d: 2.6, direction: 'E', steps: 16 }],
+      openings: [{ floor: 0, kind: 'door', x: 5, y: 2, widthM: 0.9, connectsRooms: ['Living Hall', 'Kitchen'] }],
+      overallConfidence: 0.87,
+      warnings: [],
+    });
+    const bpPlan = blueprintExtractionToPlan(parsed, { plotWidth: 9, plotDepth: 8, name: 'BP Villa' });
+    expect(bpPlan.floors).toHaveLength(2);
+    expect(bpPlan.rooms.filter((r) => r.floor === 0)).toHaveLength(2);
+    expect(bpPlan.rooms.filter((r) => r.floor === 1)).toHaveLength(1);
+    expect(bpPlan.rooms.find((r) => r.name === 'Master Suite')?.floor).toBe(1);
+    expect(bpPlan.stairs[0]?.direction).toBe('E');
+    const sharedDoor = bpPlan.openings.find((opening) => {
+      if (opening.kind !== 'door' || Math.abs(opening.width - 0.9) > 0.05) return false;
+      const wall = bpPlan.walls.find((item) => item.id === opening.wallId);
+      if (!wall) return false;
+      const vertical = Math.abs(wall.a.x - wall.b.x) < 0.05 && Math.abs(wall.a.x - 5) < 0.05;
+      return vertical && opening.offset > 1 && opening.offset < 2.2;
+    });
+    expect(sharedDoor).toBeTruthy();
   });
 });

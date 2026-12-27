@@ -22,6 +22,7 @@ import {
   listTemplates,
   loginSchema,
   polygonArea,
+  planDocumentSchema,
   prefsSchema,
   projectPatchSchema,
   registerSchema,
@@ -37,7 +38,7 @@ import { config, resolveFromApi } from './config';
 import { store, type Store } from './db';
 import { HttpError, errorHandler, requestId } from './http';
 import { clearAuthCookies, hashPassword, randomToken, readToken, setAuthCookies, sha256, signAccess, signRefresh, verifyPassword } from './auth';
-import { aiAccessibility, aiAnalyse, aiChat, aiFurnish, aiGeneratePlan, aiPalette, offlineBadge } from './ai';
+import { aiAccessibility, aiAnalyse, aiChat, aiFurnish, aiGenerateFromPrompt, aiGeneratePlan, aiPalette, aiParseBlueprint, offlineBadge } from './ai';
 import { buildDesignPdf } from './pdf';
 import { openApi } from './swagger';
 import { log } from './log';
@@ -71,46 +72,48 @@ function publicUser(user: UserRow): UserPublic {
 }
 
 async function syncNormalized(db: Store, project: ProjectRow): Promise<void> {
-  await db.removeWhere('floorplans', (row) => row.projectId === project.id);
-  await db.removeWhere('rooms', (row) => row.projectId === project.id);
-  await db.removeWhere('furniture', (row) => row.projectId === project.id);
-  const planId = project.plan.id;
-  await db.insert('floorplans', {
-    id: planId,
-    projectId: project.id,
-    layout_data: project.plan,
-    dimensions: { w: project.plan.plot.width, h: project.plan.plot.depth, floors: project.plan.floors.length },
-    version: project.versions.length + 1,
+  await db.runBatch(async () => {
+    await db.removeWhere('floorplans', (row) => row.projectId === project.id);
+    await db.removeWhere('rooms', (row) => row.projectId === project.id);
+    await db.removeWhere('furniture', (row) => row.projectId === project.id);
+    const planId = project.plan.id;
+    await db.insert('floorplans', {
+      id: planId,
+      projectId: project.id,
+      layout_data: project.plan,
+      dimensions: { w: project.plan.plot.width, h: project.plan.plot.depth, floors: project.plan.floors.length },
+      version: project.versions.length + 1,
+    });
+    for (const room of project.plan.rooms) {
+      await db.insert('rooms', {
+        id: room.id,
+        planId,
+        projectId: project.id,
+        room_name: room.name,
+        room_type: room.type,
+        area: polygonArea(room.polygon),
+        polygon: room.polygon,
+        floorLevel: room.floor,
+        materials: room.materials,
+      });
+    }
+    for (const item of project.plan.furniture) {
+      await db.insert('furniture', {
+        id: item.id,
+        roomId: item.roomId ?? '',
+        projectId: project.id,
+        catalogId: item.catalogId,
+        name: item.name,
+        category: item.category,
+        dimensions: item.dimensions,
+        position: item.position,
+        rotation: item.rotation,
+        scale: item.scale,
+        material: item.material,
+        price: item.price,
+      });
+    }
   });
-  for (const room of project.plan.rooms) {
-    await db.insert('rooms', {
-      id: room.id,
-      planId,
-      projectId: project.id,
-      room_name: room.name,
-      room_type: room.type,
-      area: polygonArea(room.polygon),
-      polygon: room.polygon,
-      floorLevel: room.floor,
-      materials: room.materials,
-    });
-  }
-  for (const item of project.plan.furniture) {
-    await db.insert('furniture', {
-      id: item.id,
-      roomId: item.roomId ?? '',
-      projectId: project.id,
-      catalogId: item.catalogId,
-      name: item.name,
-      category: item.category,
-      dimensions: item.dimensions,
-      position: item.position,
-      rotation: item.rotation,
-      scale: item.scale,
-      material: item.material,
-      price: item.price,
-    });
-  }
 }
 
 function stripProject(project: ProjectRow, full = true) {
@@ -151,7 +154,16 @@ export function createApp(db: Store = store) {
   app.use('/uploads', express.static(uploadDir));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, db: db.mode, ai: offlineBadge() ? 'offline' : 'groq', time: new Date().toISOString() });
+    const aiOffline = offlineBadge();
+    res.json({
+      ok: true,
+      db: db.mode,
+      dbStatus: 'connected',
+      ai: aiOffline ? 'offline' : 'groq',
+      aiStatus: aiOffline ? 'not_configured' : 'configured',
+      maxFloors: config.maxFloors,
+      time: new Date().toISOString(),
+    });
   });
   app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApi));
 
@@ -173,9 +185,14 @@ export function createApp(db: Store = store) {
     const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '');
     const token = bearer || req.cookies?.access_token;
     if (!token) return null;
-    const payload = readToken(token, config.accessSecret);
+    const payload = readToken(token, config.accessSecret, 'access');
     if (!payload?.sub) return null;
     return db.find<UserRow>('users', (u) => u.id === payload.sub);
+  }
+
+  async function pruneExpiredRefresh(): Promise<void> {
+    const now = Date.now();
+    await db.removeWhere<{ id: string; expiresAt?: string }>('refresh', (r) => Boolean(r.expiresAt && new Date(r.expiresAt).getTime() < now));
   }
 
   function requireUser(roles?: Role[]) {
@@ -231,6 +248,7 @@ export function createApp(db: Store = store) {
         throw new HttpError(401, 'Invalid email or password', 'AUTH');
       }
       await db.patch<UserRow>('users', user.id, { failedLogins: 0, lockedUntil: undefined });
+      await pruneExpiredRefresh();
       const access = signAccess({ sub: user.id, role: user.role, email: user.email });
       const refresh = signRefresh({ sub: user.id });
       await db.insert('refresh', { id: randomToken().slice(0, 12), userId: user.id, tokenHash: sha256(refresh), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), createdAt: new Date().toISOString() });
@@ -242,10 +260,14 @@ export function createApp(db: Store = store) {
   router.post('/auth/refresh', async (req, res, next) => {
     try {
       const token = (req.body?.refreshToken as string | undefined) || req.cookies?.refresh_token;
-      const payload = token ? readToken(token, config.refreshSecret) : null;
-      if (!token || !payload?.sub) throw new HttpError(401, 'Refresh expired', 'AUTH');
-      const row = await db.find<{ id: string; userId: string; tokenHash: string }>('refresh', (r) => r.tokenHash === sha256(token));
-      if (!row) throw new HttpError(401, 'Refresh revoked', 'AUTH');
+      const payload = token ? readToken(token, config.refreshSecret, 'refresh') : null;
+      if (!token || !payload?.sub) throw new HttpError(401, 'Session expired. Please sign in again.', 'AUTH');
+      await pruneExpiredRefresh();
+      const row = await db.find<{ id: string; userId: string; tokenHash: string; expiresAt?: string }>('refresh', (r) => r.tokenHash === sha256(token));
+      if (!row || (row.expiresAt && new Date(row.expiresAt).getTime() < Date.now())) {
+        if (row) await db.remove('refresh', row.id);
+        throw new HttpError(401, 'Session revoked or expired. Please sign in again.', 'AUTH');
+      }
       await db.remove('refresh', row.id);
       const user = await db.find<UserRow>('users', (u) => u.id === payload.sub);
       if (!user) throw new HttpError(401, 'User missing', 'AUTH');
@@ -317,8 +339,9 @@ export function createApp(db: Store = store) {
   router.post('/projects', requireUser(), async (req, res, next) => {
     try {
       const user = current(req);
-      const plan = req.body?.plan as PlanDocument;
-      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const validated = planDocumentSchema.safeParse(req.body?.plan);
+      if (!validated.success) throw new HttpError(400, `Invalid plan data: ${validated.error.issues[0]?.message ?? 'malformed'}`, 'PLAN');
+      const plan = req.body.plan as PlanDocument;
       const now = new Date().toISOString();
       const project: ProjectRow = {
         id: randomToken().slice(0, 16),
@@ -353,7 +376,12 @@ export function createApp(db: Store = store) {
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
       if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
       const patch = projectPatchSchema.parse(req.body);
-      const plan = (req.body?.plan as PlanDocument | undefined) ?? project.plan;
+      let plan = project.plan;
+      if (req.body?.plan !== undefined) {
+        const validated = planDocumentSchema.safeParse(req.body.plan);
+        if (!validated.success) throw new HttpError(400, `Invalid plan data: ${validated.error.issues[0]?.message ?? 'malformed'}`, 'PLAN');
+        plan = req.body.plan as PlanDocument;
+      }
       const versions = req.body?.snapshot ? [...project.versions, { id: randomToken().slice(0, 8), at: new Date().toISOString(), note: String(req.body?.note ?? 'autosave'), plan: project.plan }].slice(-20) : project.versions;
       const updated = await db.patch<ProjectRow>('projects', project.id, {
         ...patch,
@@ -381,8 +409,9 @@ export function createApp(db: Store = store) {
     try {
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.userId === current(req).id);
       if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
-      const plan = req.body?.plan as PlanDocument | undefined;
-      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const validated = planDocumentSchema.safeParse(req.body?.plan);
+      if (!validated.success) throw new HttpError(400, `Invalid plan data: ${validated.error.issues[0]?.message ?? 'malformed'}`, 'PLAN');
+      const plan = req.body.plan as PlanDocument;
       const updated = await db.patch<ProjectRow>('projects', project.id, {
         plan,
         name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : project.name,
@@ -491,6 +520,15 @@ export function createApp(db: Store = store) {
     } catch (err) { next(err); }
   });
 
+  router.post('/ai/generate-from-prompt', async (req, res, next) => {
+    try {
+      const prompt = String(req.body?.prompt ?? '').trim();
+      if (prompt.length < 6) throw new HttpError(400, 'Please enter a short house description (min 6 characters).', 'VALIDATION');
+      const result = await aiGenerateFromPrompt(prompt.slice(0, 600));
+      res.json({ ...result, offline: offlineBadge() });
+    } catch (err) { next(err); }
+  });
+
   router.post('/ai/furnish', async (req, res, next) => {
     try {
       const plan = req.body?.plan as PlanDocument;
@@ -531,50 +569,62 @@ export function createApp(db: Store = store) {
 
   router.post('/ai/chat', async (req, res, next) => {
     try {
-      const plan = req.body?.plan as PlanDocument;
-      const message = String(req.body?.message ?? '');
+      const checkedPlan = planDocumentSchema.safeParse(req.body?.plan);
+      const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
       const lang = req.body?.lang === 'kn' ? 'kn' : 'en';
-      if (!plan?.rooms || !message) throw new HttpError(400, 'Message and plan required', 'PLAN');
-      const result = await aiChat(message, plan, lang);
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      const words = result.text.split(/(\s+)/);
-      for (const word of words) res.write(`data: ${JSON.stringify({ token: word })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true, command: result.command, plan: result.plan })}\n\n`);
-      res.end();
+      if (!checkedPlan.success || !message || message.length > 2000) throw new HttpError(400, 'A valid project plan and a message up to 2000 characters are required', 'PLAN');
+      const plan = checkedPlan.data as unknown as PlanDocument;
+      const rawSelection = req.body?.selection && typeof req.body.selection === 'object' ? req.body.selection as Record<string, unknown> : {};
+      const selection = {
+        roomId: typeof rawSelection.roomId === 'string' && plan.rooms.some((room) => room.id === rawSelection.roomId) ? rawSelection.roomId : null,
+        furnitureId: typeof rawSelection.furnitureId === 'string' && plan.furniture.some((item) => item.id === rawSelection.furnitureId) ? rawSelection.furnitureId : null,
+        wallId: typeof rawSelection.wallId === 'string' && plan.walls.some((wall) => wall.id === rawSelection.wallId) ? rawSelection.wallId : null,
+        floor: typeof rawSelection.floor === 'number' && Number.isInteger(rawSelection.floor) && plan.floors.some((floor) => floor.level === rawSelection.floor) ? rawSelection.floor : 0,
+      };
+      const history = Array.isArray(req.body?.history)
+        ? req.body.history.slice(-12).flatMap((turn: unknown) => {
+            if (!turn || typeof turn !== 'object') return [];
+            const item = turn as Record<string, unknown>;
+            if ((item.role !== 'user' && item.role !== 'assistant') || typeof item.text !== 'string') return [];
+            return [{ role: item.role as 'user' | 'assistant', text: item.text.slice(0, 1200) }];
+          })
+        : [];
+      const result = await aiChat(message, plan, lang, {
+        projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.slice(0, 120) : plan.id,
+        selection,
+        history,
+      });
+      log.info({ stage: 'ai_chat_complete', model: config.groqModel, source: result.source, intent: result.intent, previewReady: Boolean(result.proposedPlan), actionCount: result.changes.length }, 'AI chat request completed');
+      res.json({ ...result, offline: result.source === 'offline' || !config.groqKey?.trim() });
     } catch (err) { next(err); }
   });
 
   router.post('/ai/parse-blueprint', upload.single('image'), async (req, res, next) => {
     try {
-      if (!req.file) throw new HttpError(400, 'Image required', 'UPLOAD');
+      if (!req.file) throw new HttpError(400, 'Blueprint file required', 'UPLOAD');
+      const imageUrl = `/uploads/${path.basename(req.file.path)}`;
+      if (req.file.mimetype === 'application/pdf') {
+        res.json({
+          source: 'none',
+          extraction: null,
+          warnings: [
+            'PDF blueprint files cannot be sent directly to Vision AI without page rendering. Please export the floor plan page(s) as PNG or JPG and upload again.',
+          ],
+          imageUrl,
+        });
+        return;
+      }
       let buffer: Buffer | null = null;
       try {
         const sharp = (await import('sharp')).default;
-        buffer = await sharp(req.file.path).rotate().resize({ width: 1280, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+        buffer = await sharp(req.file.path).rotate().resize({ width: 1600, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
       } catch (err) {
-        log.warn({ err }, 'sharp preprocess skipped');
+        log.warn({ err }, 'sharp preprocess failed, trying raw file');
+        const { readFileSync } = await import('node:fs');
+        buffer = readFileSync(req.file.path);
       }
-      if (!config.groqKey || !buffer) {
-        res.json({ source: 'client', note: 'Vision key missing. Trace the sketch in the editor.', imageUrl: `/uploads/${path.basename(req.file.path)}` });
-        return;
-      }
-      const Groq = (await import('groq-sdk')).default;
-      const client = new Groq({ apiKey: config.groqKey });
-      const b64 = buffer.toString('base64');
-      const completion = await client.chat.completions.create({
-        model: config.groqVision,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Read this floor plan. Return JSON {"rooms":[{"type":"living","x":0,"y":0,"w":4,"h":4}]} in meters. Estimate scale if unknown.' },
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
-          ],
-        }],
-      });
-      res.json({ source: 'groq', raw: completion.choices[0]?.message?.content ?? '{}', imageUrl: `/uploads/${path.basename(req.file.path)}` });
+      const parsed = await aiParseBlueprint(buffer, 'image/jpeg');
+      res.json({ ...parsed, imageUrl });
     } catch (err) { next(err); }
   });
 
@@ -636,8 +686,9 @@ export function createApp(db: Store = store) {
 
   router.post('/reports/preview/pdf', async (req, res, next) => {
     try {
-      const plan = req.body?.plan as PlanDocument | undefined;
-      if (!plan?.rooms || !plan?.plot) throw new HttpError(400, 'Plan required', 'PLAN');
+      const validated = planDocumentSchema.safeParse(req.body?.plan);
+      if (!validated.success) throw new HttpError(400, `Invalid plan data: ${validated.error.issues[0]?.message ?? 'malformed'}`, 'PLAN');
+      const plan = req.body.plan as PlanDocument;
       const lang = req.query.lang === 'kn' || req.query.lang === 'both' ? req.query.lang : 'en';
       const images = Array.isArray(req.body?.images) ? (req.body.images as string[]).slice(0, 4) : [];
       const shareUrl = typeof req.body?.shareUrl === 'string' ? req.body.shareUrl : `${config.clientOrigin}/viewer`;
@@ -650,8 +701,12 @@ export function createApp(db: Store = store) {
 
   router.post('/reports/:projectId/pdf', requireUser(), async (req, res, next) => {
     try {
+      const user = current(req);
       const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.projectId);
       if (!project) throw new HttpError(404, 'Project not found', 'NOT_FOUND');
+      if (project.userId !== user.id && !project.isPublic && user.role !== 'admin') {
+        throw new HttpError(403, 'You do not have permission to export this project', 'FORBIDDEN');
+      }
       const lang = req.query.lang === 'kn' || req.query.lang === 'both' ? req.query.lang : 'en';
       const images = Array.isArray(req.body?.images) ? (req.body.images as string[]).slice(0, 4) : [];
       const pdf = await buildDesignPdf({ plan: project.plan, lang, shareUrl: `${config.clientOrigin}/share/${project.shareToken}`, images });
@@ -691,6 +746,8 @@ export function createApp(db: Store = store) {
 
   router.post('/gallery/:id/comments', requireUser(), async (req, res, next) => {
     try {
+      const project = await db.find<ProjectRow>('projects', (p) => p.id === req.params.id && p.isPublic);
+      if (!project) throw new HttpError(404, 'Public project not found', 'NOT_FOUND');
       const text = String(req.body?.text ?? '').trim().slice(0, 500);
       if (!text) throw new HttpError(400, 'Comment required', 'VALIDATION');
       const user = current(req);

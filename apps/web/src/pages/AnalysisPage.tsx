@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { analysePlan, applyCommand } from '@aih/shared';
+import { analysePlan, applyCommand, evaluateVastu } from '@aih/shared';
 import toast from 'react-hot-toast';
 import { AlertCircle, CheckCircle2, Cpu, IndianRupee, ShieldCheck, Sun } from 'lucide-react';
 import { Badge, Button, GlassCard } from '@/components/ui';
@@ -14,6 +14,7 @@ export function AnalysisPage() {
   const [vastu, setVastu] = useState(plan.vastu);
 
   const report = useMemo(() => analysePlan(plan, { vastu }), [plan, vastu]);
+  const vastuReport = useMemo(() => (vastu ? evaluateVastu(plan) : null), [plan, vastu]);
 
   const narrowDoors = useMemo(() => plan.openings.filter((o) => o.kind === 'door' && o.width < 0.8), [plan.openings]);
   const turningChecks = useMemo(
@@ -138,6 +139,26 @@ export function AnalysisPage() {
                   </GlassCard>
                 ))}
               </div>
+              {vastuReport && (
+                <div className="pt-2 border-t border-line space-y-2">
+                  <p className="text-xs font-semibold text-gold">Vastu zones · {vastuReport.score}/100 · facing {vastuReport.orientation}</p>
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    {vastuReport.rules.map((rule) => (
+                      <div key={rule.key} className="glass rounded-xl p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-semibold text-foam">{rule.title}</p>
+                          <Badge tone={rule.status === 'conflict' ? 'danger' : rule.status === 'aligned' ? 'ok' : 'gold'}>
+                            {rule.detectedZone === 'none' ? 'missing' : rule.detectedZone}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-mute mt-1">{rule.explanation}</p>
+                        {rule.status === 'conflict' && <p className="text-xs text-gold mt-1">{rule.alternative}</p>}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-mute">{vastuReport.disclaimer}</p>
+                </div>
+              )}
               {report.issues.length > 0 && (
                 <div className="pt-2 border-t border-line space-y-1">
                   <p className="text-xs font-semibold text-[#ff8b7a]">Detected Warnings</p>

@@ -36,32 +36,47 @@ export function AuthPage() {
   const login = useAuthStore((s) => s.login);
   const register = useAuthStore((s) => s.register);
   const continueAsGuest = useAuthStore((s) => s.continueAsGuest);
+  const sessionMessage = useAuthStore((s) => s.sessionMessage);
+  const clearSessionMessage = useAuthStore((s) => s.clearSessionMessage);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const strength = useMemo(() => passwordStrength(password), [password]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    setFormError(null);
+    clearSessionMessage();
+    if (mode === 'register' || mode === 'reset') {
+      if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+        const msg = 'Password must be at least 8 characters with uppercase, lowercase, and a number.';
+        setFormError(msg);
+        toast.error(msg);
+        return;
+      }
+    }
     setLoading(true);
     try {
       if (mode === 'login') {
-        await login(email, password);
+        await login(email.trim(), password);
         toast.success('Welcome back to the studio');
         navigate('/dashboard');
       } else if (mode === 'register') {
-        await register(name, email, password);
-        toast.success('Account created — guest designs migrated');
+        await register(name.trim(), email.trim(), password);
+        toast.success('Account created — ready to design');
         navigate('/dashboard');
       } else if (mode === 'forgot') {
-        await api('/api/v1/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) });
+        await api('/api/v1/auth/forgot', { method: 'POST', body: JSON.stringify({ email: email.trim() }) });
         toast.success(t('auth.sent'));
         setMode('login');
       } else {
-        await api('/api/v1/auth/reset', { method: 'POST', body: JSON.stringify({ token: tokenInput, password }) });
+        await api('/api/v1/auth/reset', { method: 'POST', body: JSON.stringify({ token: tokenInput.trim(), password }) });
         toast.success('Password updated. Please sign in.');
         setMode('login');
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Authentication failed');
+      const msg = err instanceof Error ? err.message : 'Authentication failed';
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -109,6 +124,12 @@ export function AuthPage() {
             Register
           </button>
         </div>
+
+        {(sessionMessage || formError) && (
+          <div role="alert" className="rounded-xl border border-[#ff8b7a]/40 bg-[#ff8b7a]/10 px-3 py-2 text-xs text-[#ffb4a8]">
+            {formError || sessionMessage}
+          </div>
+        )}
 
         <form onSubmit={onSubmit} className="space-y-4">
           {mode === 'register' && (

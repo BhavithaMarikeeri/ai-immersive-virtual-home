@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": "src",
+    "baseUrl": ".",
+    "paths": {
+      "@aih/shared": ["../../packages/shared/src/index.ts"]
+    },
     "types": ["node"]
   },
   "include": ["src"]

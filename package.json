@@ -2,6 +2,7 @@
   "name": "ai-future-home",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "AI Future Home — immersive virtual home design and simulation",
   "workspaces": [
     "apps/*",

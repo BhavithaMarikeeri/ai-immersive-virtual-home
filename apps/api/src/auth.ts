@@ -29,9 +29,16 @@ export function signRefresh(payload: { sub: string }): string {
   return jwt.sign({ ...payload, typ: 'refresh', jti: randomBytes(12).toString('hex') }, config.refreshSecret, { expiresIn: '7d' });
 }
 
-export function readToken(token: string, secret: string): { sub: string; role?: Role; email?: string; typ?: string } | null {
+export function readToken(
+  token: string,
+  secret: string,
+  expectedType?: 'access' | 'refresh',
+): { sub: string; role?: Role; email?: string; typ?: string } | null {
   try {
-    return jwt.verify(token, secret) as { sub: string; role?: Role; email?: string; typ?: string };
+    const decoded = jwt.verify(token, secret) as { sub?: string; role?: Role; email?: string; typ?: string };
+    if (!decoded?.sub) return null;
+    if (expectedType && decoded.typ !== expectedType) return null;
+    return decoded as { sub: string; role?: Role; email?: string; typ?: string };
   } catch {
     return null;
   }
@@ -45,6 +52,8 @@ export function setAuthCookies(res: Response, access: string, refresh: string): 
 }
 
 export function clearAuthCookies(res: Response): void {
-  res.clearCookie('access_token', { path: '/' });
-  res.clearCookie('refresh_token', { path: '/api/v1/auth' });
+  const secure = config.isProd;
+  const sameSite = config.isProd ? 'none' : 'lax';
+  res.clearCookie('access_token', { httpOnly: true, secure, sameSite, path: '/' });
+  res.clearCookie('refresh_token', { httpOnly: true, secure, sameSite, path: '/api/v1/auth' });
 }

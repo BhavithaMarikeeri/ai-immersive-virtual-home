@@ -1,6 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import multer from 'multer';
 import { randomUUID } from 'node:crypto';
+import { config } from './config';
+import { log } from './log';
 
 export class HttpError extends Error {
   constructor(
@@ -20,17 +23,25 @@ export function requestId(req: Request, res: Response, next: NextFunction): void
 }
 
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
-  const requestId = (req as Request & { requestId?: string }).requestId;
+  const reqId = (req as Request & { requestId?: string }).requestId;
   if (err instanceof ZodError) {
+    const firstIssue = err.issues[0];
+    const hint = firstIssue ? `${firstIssue.path.join('.') || 'input'}: ${firstIssue.message}` : 'Invalid input';
     res.status(400).json({
-      error: { code: 'VALIDATION', message: 'Invalid input', details: err.flatten(), requestId },
+      error: { code: 'VALIDATION', message: hint, details: err.flatten(), requestId: reqId },
     });
     return;
   }
-  if (err instanceof HttpError) {
-    res.status(err.status).json({ error: { code: err.code, message: err.message, requestId } });
+  if (err instanceof multer.MulterError) {
+    const msg = err.code === 'LIMIT_FILE_SIZE' ? 'File exceeds the 10 MB upload limit.' : err.message;
+    res.status(400).json({ error: { code: 'UPLOAD', message: msg, requestId: reqId } });
     return;
   }
-  const message = err instanceof Error ? err.message : 'Server error';
-  res.status(500).json({ error: { code: 'INTERNAL', message, requestId } });
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: { code: err.code, message: err.message, requestId: reqId } });
+    return;
+  }
+  log.error({ err, requestId: reqId }, 'Unhandled API error');
+  const message = config.isProd ? 'Internal server error' : err instanceof Error ? err.message : 'Server error';
+  res.status(500).json({ error: { code: 'INTERNAL', message, requestId: reqId } });
 }

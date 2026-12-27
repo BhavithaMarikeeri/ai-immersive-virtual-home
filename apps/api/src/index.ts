@@ -28,7 +28,7 @@ io.on('connection', (socket) => {
 });
 
 server.listen(config.port, () => {
-  log.info(`API listening on http://localhost:${config.port}  docs http://localhost:${config.port}/api/docs`);
+  log.info({ port: config.port, groqConfigured: Boolean(config.groqKey?.trim()), groqModel: config.groqModel }, `API listening on http://localhost:${config.port}  docs http://localhost:${config.port}/api/docs`);
 });
 
 function shutdown() {

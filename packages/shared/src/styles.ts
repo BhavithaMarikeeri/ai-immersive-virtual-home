@@ -57,10 +57,12 @@ export interface StylePreset {
 
 export const STYLE_PRESETS: Record<StyleName, StylePreset> = {
   modern: { wall: '#F3F0E8', floor: 'oak', ceiling: '#F7F6F3', accent: '#1F6F6A', trim: '#E4DDD0' },
+  contemporary: { wall: '#EFECE6', floor: 'walnut', ceiling: '#FAF9F6', accent: '#2E5E6E', trim: '#DCD6CC' },
   minimalist: { wall: '#F7F7F5', floor: 'concrete', ceiling: '#FFFFFF', accent: '#1A1A1A', trim: '#E6E6E4' },
   industrial: { wall: '#C9C3B8', floor: 'concrete', ceiling: '#4E4A45', accent: '#8C4A2F', trim: '#6E675E' },
   traditional: { wall: '#F4E6CF', floor: 'terracotta', ceiling: '#FBF6EE', accent: '#7A2E2A', trim: '#E4C896' },
   scandinavian: { wall: '#F6F3EE', floor: 'ash', ceiling: '#FFFFFF', accent: '#D7C4B0', trim: '#E7E1D8' },
+  mediterranean: { wall: '#FBF6EC', floor: 'travertine', ceiling: '#FFFDF8', accent: '#3B6E8C', trim: '#E8D9C1' },
   luxury: { wall: '#E8E2D6', floor: 'marble', ceiling: '#F6F1E6', accent: '#C6A15B', trim: '#D9CBB2' },
 };
 
@@ -71,6 +73,7 @@ export const FLOOR_FINISHES = [
   { id: 'marble', label: 'Italian marble', labelKn: 'ಇಟಾಲಿಯನ್ ಅಮೃತಶಿಲೆ', color: '#E7E2DC' },
   { id: 'granite', label: 'Granite', labelKn: 'ಗ್ರಾನೈಟ್', color: '#8E8A86' },
   { id: 'vitrified', label: 'Vitrified tile', labelKn: 'ವಿಟ್ರಿಫೈಡ್ ಟೈಲ್', color: '#D9D4CC' },
+  { id: 'travertine', label: 'Natural stone', labelKn: 'ನೈಸರ್ಗಿಕ ಕಲ್ಲು', color: '#D8C7AF' },
   { id: 'terracotta', label: 'Terracotta', labelKn: 'ಟೆರಾಕೋಟಾ', color: '#C46A45' },
   { id: 'concrete', label: 'Polished concrete', labelKn: 'ಪಾಲಿಶ್ ಕಾಂಕ್ರೀಟ್', color: '#B7B4AE' },
   { id: 'tile-blue', label: 'Blue bath tile', labelKn: 'ನೀಲಿ ಟೈಲ್', color: '#8FB8C9' },
@@ -93,9 +96,11 @@ export const PAINT_SWATCHES: { name: string; nameKn: string; hex: string }[] = [
 
 export const STYLE_LIST: StyleName[] = [
   'modern',
+  'contemporary',
   'minimalist',
   'industrial',
   'traditional',
   'scandinavian',
+  'mediterranean',
   'luxury',
 ];

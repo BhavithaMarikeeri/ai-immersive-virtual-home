@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { config, resolveFromApi } from './config';
@@ -35,6 +35,8 @@ export class Store {
   mode: 'file' | 'mongo' = 'file';
   private mem = empty();
   private writing: Promise<void> = Promise.resolve();
+  private batchDepth = 0;
+  private pendingPersist = false;
 
   async connect(): Promise<void> {
     if (config.mongoUri) {
@@ -45,19 +47,53 @@ export class Store {
     }
     this.mode = 'file';
     if (existsSync(filePath)) {
-      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<Record<ColName, Row[]>>;
-      this.mem = { ...empty(), ...parsed };
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<Record<ColName, Row[]>>;
+        this.mem = { ...empty(), ...parsed };
+      } catch (err) {
+        log.error({ err, filePath }, 'Failed to parse store.json — starting from empty in-memory state');
+        this.mem = empty();
+      }
     }
-    log.warn('MONGODB_URI missing — using file store at data/store.json');
+    log.warn('MONGODB_URI missing — using atomic file store at data/store.json');
+  }
+
+  /** Group multiple mutations so file-store mode persists atomically only once at the end. */
+  async runBatch(fn: () => Promise<void>): Promise<void> {
+    this.batchDepth += 1;
+    try {
+      await fn();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.pendingPersist) {
+        this.pendingPersist = false;
+        this.flush();
+      }
+    }
   }
 
   private persist(): void {
     if (this.mode !== 'file' || config.isTest) return;
+    if (this.batchDepth > 0) {
+      this.pendingPersist = true;
+      return;
+    }
+    this.flush();
+  }
+
+  private flush(): void {
+    if (this.mode !== 'file' || config.isTest) return;
     const snapshot = JSON.stringify(this.mem);
-    this.writing = this.writing.then(() => {
-      mkdirSync(path.dirname(filePath), { recursive: true });
-      writeFileSync(filePath, snapshot);
-    });
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    this.writing = this.writing
+      .then(() => {
+        mkdirSync(path.dirname(filePath), { recursive: true });
+        writeFileSync(tmpPath, snapshot, 'utf8');
+        renameSync(tmpPath, filePath);
+      })
+      .catch((err) => {
+        log.error({ err }, 'Atomic store persist failed');
+      });
   }
 
   async all<T extends Row>(name: ColName): Promise<T[]> {
@@ -65,7 +101,7 @@ export class Store {
       const docs = await MONGO_MODELS[name].find().lean();
       return docs.map((d) => fromMongo(d as { _id: string })) as T[];
     }
-    return this.mem[name] as T[];
+    return [...(this.mem[name] as T[])];
   }
 
   async find<T extends Row>(name: ColName, pred: (row: T) => boolean): Promise<T | null> {
@@ -106,6 +142,12 @@ export class Store {
   }
 
   async removeWhere<T extends Row = Row & Record<string, unknown>>(name: ColName, pred: (row: T) => boolean): Promise<void> {
+    if (this.mode === 'file') {
+      const before = this.mem[name].length;
+      this.mem[name] = (this.mem[name] as T[]).filter((r) => !pred(r));
+      if (this.mem[name].length !== before) this.persist();
+      return;
+    }
     const rows = await this.all<T>(name);
     for (const row of rows.filter(pred)) await this.remove(name, row.id);
   }

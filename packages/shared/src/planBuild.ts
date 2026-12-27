@@ -1,6 +1,7 @@
 import { catalogBySku } from './catalog';
 import { add, bbox, closestOnSegment, coverageRatio, dist, ensureCCW, mul, norm, outwardNormal, pointInPoly, polygonsOverlapCount, rectPoly, sub } from './geometry';
 import { uid } from './ids';
+import { MAX_FLOORS, type BlueprintExtraction } from './schemas';
 import { LETTER_NAME, STYLE_PRESETS } from './styles';
 import type {
   Facing,
@@ -556,7 +557,7 @@ export function furnishPlan(plan: PlanDocument): PlanDocument {
 
 export function assemblePlan(rooms: Room[], input: GenerateInput, name: string): PlanDocument {
   const floors: FloorSpec[] = [];
-  const floorCount = Math.max(1, Math.min(4, Math.round(input.floors)));
+  const floorCount = Math.max(1, Math.min(MAX_FLOORS, Math.round(input.floors)));
   for (let i = 0; i < floorCount; i++) {
     floors.push({
       level: i,
@@ -606,16 +607,204 @@ export function generatePlan(input: GenerateInput): PlanDocument {
   let rooms = roomsFromCells(cellsFromGrid(grid), input.plotWidth, input.plotDepth, 0, style);
   const spun = rotateRooms(rooms, input.facing, input.plotWidth, input.plotDepth);
   rooms = spun.rooms;
-  const floorsWanted = Math.max(1, Math.min(3, Math.round(input.floors)));
-  if (floorsWanted >= 2) rooms = rooms.concat(upperCopy(rooms, 1));
-  if (input.terrace || floorsWanted >= 3) rooms = rooms.concat([terraceRoom(spun.width, spun.depth, floorsWanted >= 2 ? 2 : 1, style)]);
-  const normalizedCount = input.terrace ? (floorsWanted >= 2 ? 3 : 2) : floorsWanted;
+  const maxBodyFloors = input.terrace ? MAX_FLOORS - 1 : MAX_FLOORS;
+  const floorsWanted = Math.max(1, Math.min(maxBodyFloors, Math.round(input.floors)));
+  for (let lvl = 1; lvl < floorsWanted; lvl++) {
+    rooms = rooms.concat(upperCopy(rooms, lvl));
+  }
+  if (input.terrace) {
+    rooms = rooms.concat([terraceRoom(spun.width, spun.depth, floorsWanted, style)]);
+  }
+  const normalizedCount = input.terrace ? floorsWanted + 1 : floorsWanted;
   return assemblePlan(rooms, { ...input, floors: normalizedCount, plotWidth: spun.width, plotDepth: spun.depth }, input.name ?? 'Generated home');
+}
+
+/** Snap reviewed blueprint door/window marks onto the nearest real wall. */
+export function applyExtractedOpenings(walls: Wall[], derived: Opening[], extraction: BlueprintExtraction): Opening[] {
+  const marks = extraction.openings ?? [];
+  if (marks.length === 0) return derived;
+  const claimed = new Set<string>();
+  const snapped: Opening[] = [];
+  for (const mark of marks) {
+    const floor = mark.floor ?? 0;
+    let best: { wall: Wall; t: number; d: number } | null = null;
+    for (const wall of walls) {
+      if (wall.floor !== floor || wall.kind !== 'wall') continue;
+      const hit = closestOnSegment({ x: mark.x, y: mark.y }, wall.a, wall.b);
+      if (!best || hit.d < best.d) best = { wall, t: hit.t, d: hit.d };
+    }
+    if (!best || best.d > 1.25) continue;
+    const length = dist(best.wall.a, best.wall.b);
+    const fallbackW = mark.kind === 'door' ? 0.9 : 1.2;
+    const width = Math.min(Math.max(0.45, mark.widthM ?? fallbackW), Math.max(0.5, length - 0.16));
+    const center = best.t * length;
+    const offset = Math.max(0.08, Math.min(Math.max(0.08, length - width - 0.08), center - width / 2));
+    claimed.add(best.wall.id);
+    snapped.push({
+      id: uid(mark.kind === 'door' ? 'door' : 'win'),
+      wallId: best.wall.id,
+      kind: mark.kind,
+      offset: Number(offset.toFixed(3)),
+      width: Number(width.toFixed(3)),
+      height: mark.heightM ?? (mark.kind === 'door' ? 2.1 : 1.2),
+      sill: mark.kind === 'door' ? 0 : (mark.sillM ?? 0.9),
+      swing: 'left',
+    });
+  }
+  if (snapped.length === 0) return derived;
+  return [...derived.filter((opening) => !claimed.has(opening.wallId)), ...snapped];
+}
+
+function orientationToFacing(orientation: BlueprintExtraction['orientation'], fallback: Facing): Facing {
+  if (orientation === 'N' || orientation === 'E' || orientation === 'S' || orientation === 'W') return orientation;
+  if (orientation === 'NE') return 'N';
+  if (orientation === 'SE') return 'E';
+  if (orientation === 'SW') return 'S';
+  if (orientation === 'NW') return 'W';
+  return fallback;
+}
+
+/**
+ * Converts a user-reviewed BlueprintExtraction into a validated multi-floor PlanDocument
+ * without inventing rooms or mixing floor coordinates.
+ */
+export function blueprintExtractionToPlan(
+  extraction: BlueprintExtraction,
+  opts: {
+    plotWidth: number;
+    plotDepth: number;
+    name: string;
+    facing?: Facing;
+    style?: StyleName;
+    grade?: GenerateInput['grade'];
+    region?: string;
+    budget?: number;
+    vastu?: boolean;
+  },
+): PlanDocument {
+  const style = opts.style ?? 'modern';
+  const preset = STYLE_PRESETS[style];
+  const facing = orientationToFacing(extraction.orientation, opts.facing ?? 'E');
+  const maxRoomFloor = extraction.rooms.reduce((m, r) => Math.max(m, r.floor), 0);
+  const maxBalcFloor = (extraction.balconies ?? []).reduce((m, b) => Math.max(m, b.floor), 0);
+  const floorCount = Math.max(1, Math.min(MAX_FLOORS, Math.max(extraction.floorCount, maxRoomFloor + 1, maxBalcFloor + 1)));
+
+  const floors: FloorSpec[] = [];
+  let runningElev = 0;
+  for (let i = 0; i < floorCount; i++) {
+    const meta = extraction.floors.find((f) => f.level === i);
+    const height = meta?.heightM ?? FLOOR_H;
+    floors.push({
+      level: i,
+      name: meta?.name ?? (i === 0 ? 'Ground' : `Level ${i + 1}`),
+      elevation: runningElev,
+      height,
+    });
+    runningElev += height;
+  }
+
+  const rooms: Room[] = extraction.rooms.map((r) => {
+    const meta = Object.values(LETTER_NAME).find((n) => n.type === r.type) ?? LETTER_NAME.L;
+    const floor = Math.max(0, Math.min(floorCount - 1, r.floor));
+    const floorMat = r.type === 'bathroom' ? 'tile-blue' : r.type === 'kitchen' ? 'granite' : preset.floor;
+    return {
+      id: uid('room'),
+      name: r.name.trim() || meta.en,
+      nameKn: meta.kn,
+      type: r.type,
+      polygon: ensureCCW(rectPoly(r.x, r.y, Math.max(0.6, r.w), Math.max(0.6, r.h))),
+      floor,
+      materials: { wall: preset.wall, floor: floorMat, ceiling: preset.ceiling },
+    };
+  });
+
+  // Include balconies not already represented inside rooms
+  for (const b of extraction.balconies ?? []) {
+    const floor = Math.max(0, Math.min(floorCount - 1, b.floor));
+    const dup = rooms.some((r) => r.floor === floor && r.type === 'balcony' && Math.abs(bbox(r.polygon).minX - b.x) < 0.8 && Math.abs(bbox(r.polygon).minY - b.y) < 0.8);
+    if (!dup) {
+      rooms.push({
+        id: uid('room'),
+        name: b.name?.trim() || 'Balcony',
+        nameKn: 'ಬಾಲ್ಕನಿ',
+        type: 'balcony',
+        polygon: ensureCCW(rectPoly(b.x, b.y, Math.max(0.6, b.w), Math.max(0.6, b.h))),
+        floor,
+        materials: { wall: preset.wall, floor: 'vitrified', ceiling: preset.ceiling },
+      });
+    }
+  }
+
+  const { walls: derivedWalls, openings: derivedOpenings, entrance } = deriveWalls(rooms, floors, facing);
+  const placedOpenings = applyExtractedOpenings(derivedWalls, derivedOpenings, extraction);
+  const thickOverride = extraction.defaultWallThicknessM;
+  const walls = thickOverride
+    ? derivedWalls.map((w) => ({
+        ...w,
+        thickness: w.roomIds.length < 2 ? Math.max(thickOverride, 0.15) : Math.max(0.1, thickOverride * 0.6),
+      }))
+    : derivedWalls;
+
+  // Use extracted stairs when provided, otherwise auto-link consecutive floors
+  const stairs: Stair[] =
+    extraction.stairs && extraction.stairs.length > 0
+      ? extraction.stairs.map((s) => ({
+          id: uid('stair'),
+          x: s.x,
+          y: s.y,
+          w: s.w,
+          d: s.d,
+          floor: Math.max(0, Math.min(floorCount - 1, s.floor)),
+          steps: s.steps ?? 16,
+          direction: s.direction ?? 'N',
+        }))
+      : placeStairs(rooms, floorCount);
+
+  const width = Math.max(opts.plotWidth, ...rooms.map((r) => bbox(r.polygon).maxX), 4);
+  const depth = Math.max(opts.plotDepth, ...rooms.map((r) => bbox(r.polygon).maxY), 4);
+
+  const basePlan: PlanDocument = {
+    id: uid('plan'),
+    name: opts.name,
+    units: 'metric',
+    floors,
+    walls,
+    openings: placedOpenings,
+    rooms,
+    stairs,
+    columns: [],
+    labels: [],
+    dimensions: [],
+    furniture: [],
+    lights: [],
+    bookmarks: [],
+    plot: { width, depth },
+    style,
+    facing,
+    vastu: opts.vastu ?? false,
+    roof: { type: floorCount > 1 ? 'flat' : 'gable', overhang: 0.6 },
+    location: { lat: 12.9716, lng: 77.5946, address: 'Bengaluru, Karnataka', northAngle: 0 },
+    budget: opts.budget ?? 8_000_000,
+    grade: opts.grade ?? 'standard',
+    region: opts.region ?? 'Bengaluru',
+    entrance,
+  };
+  return furnishPlan(basePlan);
 }
 
 export function syncWalls(plan: PlanDocument): PlanDocument {
   const { walls, openings, entrance } = deriveWalls(plan.rooms, plan.floors, plan.facing);
-  return { ...plan, walls, openings, entrance, stairs: placeStairs(plan.rooms, plan.floors.length) };
+  const manualWalls = plan.walls.filter((w) => w.manual);
+  const manualIds = new Set(manualWalls.map((w) => w.id));
+  const preservedOpenings = plan.openings.filter((o) => manualIds.has(o.wallId));
+  const keptStairs = plan.stairs.length > 0 ? plan.stairs : placeStairs(plan.rooms, plan.floors.length);
+  return {
+    ...plan,
+    walls: [...walls, ...manualWalls],
+    openings: [...openings, ...preservedOpenings],
+    entrance,
+    stairs: keptStairs,
+  };
 }
 
 export function rectsToPlan(

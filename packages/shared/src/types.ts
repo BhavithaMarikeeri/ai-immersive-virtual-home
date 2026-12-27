@@ -6,10 +6,12 @@ export type Facing = 'N' | 'E' | 'S' | 'W';
 export type Grade = 'basic' | 'standard' | 'premium' | 'luxury';
 export type StyleName =
   | 'modern'
+  | 'contemporary'
   | 'minimalist'
   | 'industrial'
   | 'traditional'
   | 'scandinavian'
+  | 'mediterranean'
   | 'luxury';
 export type RoofType = 'flat' | 'gable' | 'hip';
 export type RoomType =

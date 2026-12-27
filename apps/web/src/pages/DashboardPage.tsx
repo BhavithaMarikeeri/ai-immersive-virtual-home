@@ -65,8 +65,7 @@ export function DashboardPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const guest = useAuthStore((s) => s.guest);
-  const isGuest = !user && (guest || true);
+  const isGuest = !user;
   const loadPlan = usePlanStore((s) => s.loadPlan);
 
   const [search, setSearch] = useState('');

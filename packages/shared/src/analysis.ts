@@ -112,37 +112,223 @@ export function analysePlan(plan: PlanDocument, opts?: { vastu?: boolean }): Ana
   };
 }
 
-function zone(plan: PlanDocument, type: string): { x: number; y: number } | null {
-  const room = plan.rooms.find((r) => r.type === type && r.floor === 0);
-  if (!room) return null;
-  return centroid(room.polygon);
+export type CompassZone = 'NW' | 'N' | 'NE' | 'W' | 'C' | 'E' | 'SW' | 'S' | 'SE';
+
+export interface VastuPreferences {
+  plotOrientation: 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+  preferredEntrance: CompassZone[];
+  kitchenZones: CompassZone[];
+  masterZones: CompassZone[];
+  poojaZones: CompassZone[];
+  livingZones: CompassZone[];
+  bathZones: CompassZone[];
+  stairZones: CompassZone[];
+  waterSourceZone: CompassZone;
 }
 
-export function vastuCheck(plan: PlanDocument): { score: number; hints: { title: string; titleKn: string; detail: string; detailKn: string }[] } {
-  const hints: { title: string; titleKn: string; detail: string; detailKn: string }[] = [];
-  let hits = 0;
-  let checks = 0;
-  const w = plan.plot.width;
-  const d = plan.plot.depth;
-  const kitchen = zone(plan, 'kitchen');
-  checks += 1;
-  if (kitchen && kitchen.x > w * 0.55 && kitchen.y < d * 0.45) hits += 1;
-  else hints.push({ title: 'Kitchen prefers the south-east', titleKn: 'ಅಡುಗೆಮನೆ ಆಗ್ನೇಯಕ್ಕೆ', detail: 'Classic Vastu places the kitchen in the south-east of the plot.', detailKn: 'ವಾಸ್ತುವಿನಲ್ಲಿ ಅಡುಗೆಮನೆ ಆಗ್ನೇಯದಲ್ಲಿರಬೇಕು.' });
-  const pooja = zone(plan, 'pooja');
-  checks += 1;
-  if (pooja && pooja.x > w * 0.55 && pooja.y > d * 0.55) hits += 1;
-  else hints.push({ title: 'Pooja prefers the north-east', titleKn: 'ಪೂಜಾ ಕೋಣೆ ಈಶಾನ್ಯಕ್ಕೆ', detail: 'The pooja room sits best in the north-east corner.', detailKn: 'ಪೂಜಾ ಕೋಣೆ ಈಶಾನ್ಯ ಮೂಲೆಯಲ್ಲಿ ಇರಲಿ.' });
-  const master = plan.rooms.find((r) => r.floor === 0 && r.name.toLowerCase().includes('master'));
-  checks += 1;
-  if (master) {
-    const c = centroid(master.polygon);
-    if (c.x < w * 0.45 && c.y < d * 0.45) hits += 1;
-    else hints.push({ title: 'Master bedroom prefers the south-west', titleKn: 'ಮುಖ್ಯ ಕೋಣೆ ನೈಋತ್ಯಕ್ಕೆ', detail: 'The master bedroom is steadier in the south-west.', detailKn: 'ಮುಖ್ಯ ಮಲಗುವ ಕೋಣೆ ನೈಋತ್ಯದಲ್ಲಿ ಸ್ಥಿರ.' });
-  }
-  const entrance = plan.entrance;
-  checks += 1;
-  if (entrance && (entrance.dir.x > 0.5 || entrance.dir.y > 0.5 || entrance.dir.y < -0.5)) hits += 1;
-  return { score: Math.round((hits / Math.max(1, checks)) * 100), hints };
+export const DEFAULT_VASTU_PREFS: VastuPreferences = {
+  plotOrientation: 'E',
+  preferredEntrance: ['N', 'NE', 'E', 'SE'],
+  kitchenZones: ['SE', 'NW'],
+  masterZones: ['SW', 'S'],
+  poojaZones: ['NE', 'E', 'N'],
+  livingZones: ['N', 'NE', 'E', 'NW'],
+  bathZones: ['NW', 'W', 'S'],
+  stairZones: ['S', 'SW', 'W'],
+  waterSourceZone: 'NE',
+};
+
+export interface VastuRuleResult {
+  key: string;
+  title: string;
+  titleKn: string;
+  detectedZone: CompassZone | 'none';
+  preferredZones: CompassZone[];
+  status: 'aligned' | 'acceptable' | 'conflict' | 'missing';
+  explanation: string;
+  alternative: string;
+}
+
+export interface VastuReport {
+  score: number;
+  orientation: VastuPreferences['plotOrientation'];
+  rules: VastuRuleResult[];
+  conflicts: VastuRuleResult[];
+  waterGuidance: string;
+  openSpaceNote: string;
+  disclaimer: string;
+}
+
+function zoneFromPoint(x: number, y: number, w: number, d: number): CompassZone {
+  const col = x < w / 3 ? 'W' : x > (w * 2) / 3 ? 'E' : '';
+  const row = y < d / 3 ? 'S' : y > (d * 2) / 3 ? 'N' : '';
+  const combined = `${row}${col}` as CompassZone | '';
+  return combined || 'C';
+}
+
+function roomCentroid(plan: PlanDocument, pred: (r: PlanDocument['rooms'][number]) => boolean): { x: number; y: number } | null {
+  const room = plan.rooms.find((r) => r.floor === 0 && pred(r));
+  return room ? centroid(room.polygon) : null;
+}
+
+export function evaluateVastu(plan: PlanDocument, overrides?: Partial<VastuPreferences>): VastuReport {
+  const prefs: VastuPreferences = {
+    ...DEFAULT_VASTU_PREFS,
+    plotOrientation: overrides?.plotOrientation ?? plan.facing,
+    ...overrides,
+  };
+  const w = Math.max(1, plan.plot.width);
+  const d = Math.max(1, plan.plot.depth);
+  const rules: VastuRuleResult[] = [];
+
+  const checkZone = (
+    key: string,
+    title: string,
+    titleKn: string,
+    pt: { x: number; y: number } | null,
+    preferredZones: CompassZone[],
+    avoidZones: CompassZone[],
+    explanation: string,
+    alternative: string,
+  ) => {
+    if (!pt) {
+      rules.push({ key, title, titleKn, detectedZone: 'none', preferredZones, status: 'missing', explanation, alternative });
+      return;
+    }
+    const z = zoneFromPoint(pt.x, pt.y, w, d);
+    const status: VastuRuleResult['status'] =
+      preferredZones[0] === z ? 'aligned' : preferredZones.includes(z) ? 'acceptable' : avoidZones.includes(z) ? 'conflict' : 'acceptable';
+    rules.push({ key, title, titleKn, detectedZone: z, preferredZones, status, explanation, alternative });
+  };
+
+  // 1. Main entrance
+  const entPt = plan.entrance ? { x: plan.entrance.x, y: plan.entrance.y } : null;
+  checkZone(
+    'entrance',
+    'Main Entrance',
+    'ಮುಖ್ಯ ದ್ವಾರ',
+    entPt,
+    prefs.preferredEntrance,
+    ['SW'],
+    'Morning light and easy street orientation favor North, East, or North-East entrances in traditional Vastu guidance.',
+    'If a south or west plot dictates the entrance, keep the foyer bright, well-ventilated, and sheltered.',
+  );
+
+  // 2. Kitchen
+  checkZone(
+    'kitchen',
+    'Kitchen Placement',
+    'ಅಡುಗೆಮನೆ',
+    roomCentroid(plan, (r) => r.type === 'kitchen'),
+    prefs.kitchenZones,
+    ['NE', 'SW', 'C'],
+    'Traditional Vastu assigns the fire element (Agni) to the South-East corner, with North-West as a practical secondary option.',
+    'If placed elsewhere due to plumbing stacks, prioritize an east-facing stove layout and strong cross-exhaust.',
+  );
+
+  // 3. Master Bedroom
+  checkZone(
+    'master',
+    'Master Bedroom',
+    'ಮುಖ್ಯ ಮಲಗುವ ಕೋಣೆ',
+    roomCentroid(plan, (r) => r.type === 'bedroom' && r.name.toLowerCase().includes('master')) ?? roomCentroid(plan, (r) => r.type === 'bedroom'),
+    prefs.masterZones,
+    ['NE'],
+    'South-West is traditionally considered quiet, grounded, and shielded from harsh morning glare.',
+    'Ensure insulated west/south glazing and shaded curtains if heat gain is noticeable in summer.',
+  );
+
+  // 4. Pooja Room
+  checkZone(
+    'pooja',
+    'Pooja / Meditation Room',
+    'ಪೂಜಾ ಕೋಣೆ',
+    roomCentroid(plan, (r) => r.type === 'pooja'),
+    prefs.poojaZones,
+    ['SW', 'S'],
+    'North-East receives gentle morning sunlight, making it the customary quiet zone for prayer or meditation.',
+    'A compact prayer alcove along an east or north wall works well in space-constrained plots.',
+  );
+
+  // 5. Living Room
+  checkZone(
+    'living',
+    'Living Room',
+    'ವಾಸದ ಕೋಣೆ',
+    roomCentroid(plan, (r) => r.type === 'living'),
+    prefs.livingZones,
+    [],
+    'Keeping social spaces toward the North or East welcomes guests with daylight and cross-breezes.',
+    'Open floor transitions between living and dining preserve spaciousness even on compact plots.',
+  );
+
+  // 6. Bathrooms / Toilets
+  checkZone(
+    'bathroom',
+    'Bathroom / WC',
+    'ಸ್ನಾನಗೃಹ',
+    roomCentroid(plan, (r) => r.type === 'bathroom'),
+    prefs.bathZones,
+    ['NE', 'C'],
+    'Wet zones are traditionally kept away from the North-East corner and center, favoring North-West or West walls.',
+    'Where plumbing risers require other positions, prioritize mechanical exhaust, natural light, and waterproofing.',
+  );
+
+  // 7. Staircase
+  const stair = plan.stairs.find((s) => s.floor === 0) ?? null;
+  checkZone(
+    'stairs',
+    'Staircase',
+    'ಮೆಟ್ಟಿಲುಗಳು',
+    stair ? { x: stair.x + stair.w / 2, y: stair.y + stair.d / 2 } : null,
+    prefs.stairZones,
+    ['NE', 'C'],
+    'Heavy vertical circulation is traditionally placed along South, South-West, or West perimeters.',
+    'Open-riser light staircases maintain airflow and daylight regardless of placement.',
+  );
+
+  // 8. Brahmasthan (center free of heavy wet blocks)
+  const centerBath = plan.rooms.some((r) => r.floor === 0 && (r.type === 'bathroom' || r.type === 'kitchen') && zoneFromPoint(centroid(r.polygon).x, centroid(r.polygon).y, w, d) === 'C');
+  rules.push({
+    key: 'brahmasthan',
+    title: 'Central Open Space',
+    titleKn: 'ಮಧ್ಯದ ತೆರೆದ ಜಾಗ',
+    detectedZone: 'C',
+    preferredZones: ['C'],
+    status: centerBath ? 'conflict' : 'aligned',
+    explanation: 'Keeping the center open supports circulation, daylight penetration, and traditional Brahmasthan principles.',
+    alternative: 'Use the center for an open dining/foyer transition rather than wet rooms or heavy columns.',
+  });
+
+  const scored = rules.filter((r) => r.status !== 'missing');
+  const pts = scored.reduce((s, r) => s + (r.status === 'aligned' ? 1 : r.status === 'acceptable' ? 0.72 : 0.2), 0);
+  const score = scored.length ? Math.round((pts / scored.length) * 100) : 50;
+  const conflicts = rules.filter((r) => r.status === 'conflict');
+
+  return {
+    score,
+    orientation: prefs.plotOrientation,
+    rules,
+    conflicts,
+    waterGuidance: `Underground sump / borewell guidance traditionally favors the ${prefs.waterSourceZone} sector; place overhead water tanks toward SW/W per structural load calculations.`,
+    openSpaceNote: 'Leaving slightly wider setbacks on the North and East encourages natural morning light and passive ventilation.',
+    disclaimer:
+      'Traditional Vastu Shastra recommendations are optional cultural preferences and vary across practitioners. They never override structural safety, fire egress, plumbing codes, or local municipal bylaws.',
+  };
+}
+
+export function vastuCheck(
+  plan: PlanDocument,
+  overrides?: Partial<VastuPreferences>,
+): { score: number; hints: { title: string; titleKn: string; detail: string; detailKn: string }[]; report: VastuReport } {
+  const report = evaluateVastu(plan, overrides);
+  const hints = report.conflicts.map((c) => ({
+    title: `${c.title} prefers ${c.preferredZones.join('/')}`,
+    titleKn: c.titleKn,
+    detail: `${c.explanation} ${c.alternative}`,
+    detailKn: c.explanation,
+  }));
+  return { score: report.score, hints, report };
 }
 
 export function furnitureFits(plan: PlanDocument, roomId: string, w: number, d: number): { ok: boolean; reason: string } {

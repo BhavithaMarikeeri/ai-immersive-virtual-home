@@ -32,7 +32,7 @@ npm run dev
 ```
 
 - Web: `http://localhost:5173`
-- API & Swagger: `http://localhost:4000/api/docs`
+- API & Swagger: `http://localhost:8000/api/docs`
 - Demo credentials: `demo@aifuture.home` / `Demo@12345` · Admin: `admin@aifuture.home` / `Admin@12345` (or click **Continue as guest**).
 
 ## Keyboard Shortcuts

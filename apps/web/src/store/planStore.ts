@@ -41,6 +41,7 @@ interface PlanState {
   projectId: string | null;
   projectName: string;
   plan: PlanDocument;
+  previewPlan: PlanDocument | null;
   past: PlanDocument[];
   future: PlanDocument[];
   dirty: boolean;
@@ -53,6 +54,7 @@ interface PlanState {
   setProjectMeta: (id: string | null, name: string) => void;
   loadPlan: (plan: PlanDocument, projectId?: string | null, projectName?: string) => void;
   setPlan: (next: PlanDocument, pushHistory?: boolean) => void;
+  setPreviewPlan: (next: PlanDocument | null) => void;
   updatePlan: (updater: (curr: PlanDocument) => PlanDocument, pushHistory?: boolean) => void;
   undo: () => void;
   redo: () => void;
@@ -69,6 +71,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   projectId: null,
   projectName: '2 BHK',
   plan: buildTemplate('2bhk'),
+  previewPlan: null,
   past: [],
   future: [],
   dirty: false,
@@ -82,6 +85,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
   loadPlan: (plan, projectId = null, projectName) =>
     set({
       plan,
+      previewPlan: null,
       projectId,
       projectName: projectName ?? plan.name,
       past: [],
@@ -96,11 +100,13 @@ export const usePlanStore = create<PlanState>((set, get) => ({
     const curr = get().plan;
     set((s) => ({
       plan: next,
+      previewPlan: null,
       past: pushHistory ? [...s.past.slice(-60), curr] : s.past,
       future: pushHistory ? [] : s.future,
       dirty: true,
     }));
   },
+  setPreviewPlan: (previewPlan) => set({ previewPlan }),
   updatePlan: (updater, pushHistory = true) => {
     const curr = get().plan;
     const next = updater(curr);
@@ -111,13 +117,13 @@ export const usePlanStore = create<PlanState>((set, get) => ({
     const { past, plan, future } = get();
     if (!past.length) return;
     const prev = past[past.length - 1];
-    set({ plan: prev, past: past.slice(0, -1), future: [plan, ...future], dirty: true });
+    set({ plan: prev, previewPlan: null, past: past.slice(0, -1), future: [plan, ...future], dirty: true });
   },
   redo: () => {
     const { past, plan, future } = get();
     if (!future.length) return;
     const next = future[0];
-    set({ plan: next, past: [...past, plan], future: future.slice(1), dirty: true });
+    set({ plan: next, previewPlan: null, past: [...past, plan], future: future.slice(1), dirty: true });
   },
   setDirty: (dirty) => set({ dirty }),
   setSaving: (saving) => set({ saving }),

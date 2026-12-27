@@ -28,7 +28,14 @@ export default defineConfig({
       '@aih/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
     },
   },
-  server: { port: 5173, proxy: { '/api': 'http://localhost:4000', '/uploads': 'http://localhost:4000' } },
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      '/api': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+      '/uploads': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+    },
+  },
   build: {
     rollupOptions: {
       output: {

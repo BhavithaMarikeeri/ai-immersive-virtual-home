@@ -3,7 +3,7 @@ import { bbox, ensureCCW, polygonArea, rectPoly } from './geometry';
 import { uid } from './ids';
 import { assemblePlan } from './planBuild';
 import { STYLE_PRESETS } from './styles';
-import type { EditorCommand, PlanDocument, RoomType, StyleName, Vec2 } from './types';
+import type { EditorCommand, Facing, GenerateInput, Grade, PlanDocument, RoomType, StyleName, Vec2 } from './types';
 
 const ROOM_WORDS: { re: RegExp; type: RoomType }[] = [
   { re: /living|hall|ವಾಸ/, type: 'living' },
@@ -239,4 +239,85 @@ export function commandReply(cmd: EditorCommand | null, lang: 'en' | 'kn'): stri
       : 'I can see this plan. Try “make the living room bigger”, “paint the bedroom sage”, or “swap the sofa for a sectional”.';
   }
   return lang === 'kn' ? 'ಬದಲಾವಣೆಯನ್ನು ಯೋಜನೆಗೆ ಅನ್ವಯಿಸಿದ್ದೇನೆ.' : 'Applied that change to the current plan.';
+}
+
+/**
+ * Parses a natural-language house design request (metric or feet) into validated
+ * GenerateInput parameters plus a readable architectural summary.
+ */
+export function parseHousePrompt(prompt: string): { input: GenerateInput; explanation: string } {
+  const s = prompt.toLowerCase();
+
+  // Plot size detection: e.g. "40 x 60 ft", "12x15m", "30 by 40 feet"
+  let plotWidth = 10;
+  let plotDepth = 12;
+  const dimMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:x|×|by)\s*(\d+(?:\.\d+)?)\s*(ft|feet|foot|'|m|meter|meters|metre)?/);
+  if (dimMatch) {
+    const a = Number(dimMatch[1]);
+    const b = Number(dimMatch[2]);
+    const unit = dimMatch[3] ?? (a >= 20 || b >= 20 ? 'ft' : 'm');
+    const factor = /ft|feet|foot|'/.test(unit) ? 0.3048 : 1;
+    plotWidth = Math.max(4, Math.min(80, Number((a * factor).toFixed(2))));
+    plotDepth = Math.max(4, Math.min(80, Number((b * factor).toFixed(2))));
+  }
+
+  let bhk = 2;
+  if (/\bstudio\b/.test(s)) bhk = 0;
+  else {
+    const bhkMatch = s.match(/(\d)\s*(?:bhk|bed|bedroom)/);
+    if (bhkMatch) bhk = Math.max(1, Math.min(6, Number(bhkMatch[1])));
+  }
+
+  let floors = 1;
+  if (/\bduplex\b|\b2\s*(?:floor|storey|story)\b|\btwo[\s-]*(?:floor|storey|story)\b|\bg\s*\+\s*1\b/.test(s)) floors = 2;
+  else if (/\btriplex\b|\b3\s*(?:floor|storey|story)\b|\bthree[\s-]*(?:floor|storey|story)\b|\bg\s*\+\s*2\b/.test(s)) floors = 3;
+  else {
+    const fMatch = s.match(/(\d+)\s*(?:floor|storey|story)/);
+    if (fMatch) floors = Math.max(1, Math.min(10, Number(fMatch[1])));
+  }
+
+  let facing: Facing = 'E';
+  if (/north[\s-]*facing|\bnorth\b/.test(s)) facing = 'N';
+  else if (/south[\s-]*facing|\bsouth\b/.test(s)) facing = 'S';
+  else if (/west[\s-]*facing|\bwest\b/.test(s)) facing = 'W';
+  else if (/east[\s-]*facing|\beast\b/.test(s)) facing = 'E';
+
+  let style: StyleName = 'modern';
+  if (/mediterranean/.test(s)) style = 'mediterranean';
+  else if (/scandinavian|nordic/.test(s)) style = 'scandinavian';
+  else if (/contemporary/.test(s)) style = 'contemporary';
+  else if (/minimalist|minimal/.test(s)) style = 'minimalist';
+  else if (/traditional|indian|heritage/.test(s)) style = 'traditional';
+  else if (/industrial|loft/.test(s)) style = 'industrial';
+  else if (/luxury|villa|premium/.test(s)) style = 'luxury';
+
+  let grade: Grade = 'standard';
+  if (/budget|economy|basic|affordable/.test(s)) grade = 'basic';
+  else if (/luxury|ultra/.test(s)) grade = 'luxury';
+  else if (/premium|spacious|high[\s-]*end/.test(s)) grade = 'premium';
+
+  const vastu = /vastu|vaastu/.test(s);
+  const terrace = /terrace|rooftop|balcony/.test(s);
+
+  const areaSqft = Math.round(plotWidth * plotDepth * 10.7639 * floors);
+  const estBudget = Math.round(areaSqft * (grade === 'luxury' ? 5200 : grade === 'premium' ? 3800 : grade === 'basic' ? 1900 : 2600));
+
+  const input: GenerateInput = {
+    name: `${style.charAt(0).toUpperCase() + style.slice(1)} ${bhk === 0 ? 'Studio' : `${bhk} BHK`}`,
+    plotWidth,
+    plotDepth,
+    floors,
+    bhk,
+    facing,
+    vastu,
+    terrace,
+    style,
+    grade,
+    region: 'Bengaluru',
+    budget: estBudget,
+  };
+
+  const explanation = `Designed a ${style} ${bhk === 0 ? 'studio' : `${bhk} BHK`} across ${floors} floor(s) on a ${plotWidth.toFixed(1)}m × ${plotDepth.toFixed(1)}m (${Math.round(plotWidth * 3.28084)} × ${Math.round(plotDepth * 3.28084)} ft) ${facing}-facing plot${vastu ? ' with optional Vastu zone alignment' : ''}${terrace ? ' and terrace/balcony access' : ''}.`;
+
+  return { input, explanation };
 }

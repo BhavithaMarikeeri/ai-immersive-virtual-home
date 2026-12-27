@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Box,
   Columns,
+  Copy,
   DoorOpen,
   Eraser,
   Layers,
@@ -15,9 +17,11 @@ import {
   Redo2,
   Ruler,
   ScanLine,
+  Scissors,
   Sofa,
   Sparkles,
   Square,
+  Trash2,
   Type,
   Undo2,
   Wand2,
@@ -26,17 +30,24 @@ import {
 } from 'lucide-react';
 import {
   CATALOG,
+  MAX_FLOORS,
   PAINT_SWATCHES,
   FLOOR_FINISHES,
+  aabbOverlap,
+  bbox,
   buildTemplate,
   estimateCost,
   formatArea,
   formatLakhCrore,
   furnishPlan,
   polygonArea,
+  rectPoly,
+  syncWalls,
   templateInputs,
   uid,
+  type Facing,
   type FurnitureInst,
+  type Room,
   type RoomType,
 } from '@aih/shared';
 import { Badge, Button, GlassCard, Input, Select } from '@/components/ui';
@@ -96,6 +107,8 @@ export function EditorPage() {
   const [bpOpen, setBpOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [traceLayer, setTraceLayer] = useState<{ url: string; widthM: number; depthM: number; opacity: number } | null>(null);
+  const [labelDraft, setLabelDraft] = useState('Note');
+  const [copiedRoom, setCopiedRoom] = useState<Room | null>(null);
 
   // Keyboard Undo/Redo
   useEffect(() => {
@@ -131,8 +144,84 @@ export function EditorPage() {
 
   const cost = useMemo(() => estimateCost(plan), [plan]);
   const selectedRoom = plan.rooms.find((r) => r.id === selectedRoomId);
+  const selectedRoomBox = selectedRoom ? bbox(selectedRoom.polygon) : null;
   const selectedWall = plan.walls.find((w) => w.id === selectedWallId);
   const selectedFurniture = plan.furniture.find((f) => f.id === selectedFurnitureId);
+
+  const floorOverlapCount = useMemo(() => {
+    const rs = plan.rooms.filter((r) => r.floor === activeFloor);
+    let n = 0;
+    for (let i = 0; i < rs.length; i++) {
+      for (let j = i + 1; j < rs.length; j++) {
+        if (aabbOverlap(rs[i].polygon, rs[j].polygon, 0.05)) n += 1;
+      }
+    }
+    return n;
+  }, [plan.rooms, activeFloor]);
+
+  function resizeSelectedRoom(widthM: number, depthM: number) {
+    if (!selectedRoom || !selectedRoomBox) return;
+    const nw = Math.max(1.0, Math.min(40, widthM));
+    const nh = Math.max(1.0, Math.min(40, depthM));
+    const nextRooms = plan.rooms.map((r) =>
+      r.id === selectedRoom.id ? { ...r, polygon: rectPoly(selectedRoomBox.minX, selectedRoomBox.minY, nw, nh) } : r,
+    );
+    const synced = syncWalls({ ...plan, rooms: nextRooms });
+    setPlan({
+      ...synced,
+      plot: {
+        width: Math.max(plan.plot.width, selectedRoomBox.minX + nw),
+        depth: Math.max(plan.plot.depth, selectedRoomBox.minY + nh),
+      },
+    });
+  }
+
+  function splitSelectedRoom(axis: 'v' | 'h') {
+    if (!selectedRoom || !selectedRoomBox) return;
+    if ((axis === 'v' && selectedRoomBox.w < 2.6) || (axis === 'h' && selectedRoomBox.h < 2.6)) {
+      toast.error('Room is too narrow to split safely (min 2.6m along split axis).');
+      return;
+    }
+    const { minX, minY, w, h } = selectedRoomBox;
+    const p1 = axis === 'v' ? rectPoly(minX, minY, w / 2, h) : rectPoly(minX, minY, w, h / 2);
+    const p2 = axis === 'v' ? rectPoly(minX + w / 2, minY, w / 2, h) : rectPoly(minX, minY + h / 2, w, h / 2);
+    const roomB: Room = {
+      ...selectedRoom,
+      id: uid('room'),
+      name: `${selectedRoom.name} 2`,
+      polygon: p2,
+    };
+    const nextRooms = plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, polygon: p1 } : r)).concat(roomB);
+    setPlan(syncWalls({ ...plan, rooms: nextRooms }));
+    toast.success('Split room into two adjacent spaces');
+  }
+
+  function duplicateActiveFloor() {
+    const nextLevel = plan.floors.length;
+    if (nextLevel >= MAX_FLOORS) return toast.error(`Maximum ${MAX_FLOORS} floors supported`);
+    const prev = plan.floors[plan.floors.length - 1];
+    const elevation = prev ? prev.elevation + prev.height : nextLevel * 3;
+    const srcRooms = plan.rooms.filter((r) => r.floor === activeFloor);
+    const idMap = new Map<string, string>();
+    const newRooms = srcRooms.map((r) => {
+      const nid = uid('room');
+      idMap.set(r.id, nid);
+      return { ...r, id: nid, floor: nextLevel, polygon: r.polygon.map((p) => ({ ...p })) };
+    });
+    const newFurniture = plan.furniture
+      .filter((f) => f.floor === activeFloor)
+      .map((f) => ({
+        ...f,
+        id: uid('fur'),
+        floor: nextLevel,
+        roomId: f.roomId ? idMap.get(f.roomId) : undefined,
+        position: { ...f.position, y: elevation },
+      }));
+    const nextFloors = [...plan.floors, { level: nextLevel, name: `Level ${nextLevel + 1}`, elevation, height: prev?.height ?? 3 }];
+    setPlan(syncWalls({ ...plan, floors: nextFloors, rooms: [...plan.rooms, ...newRooms], furniture: [...plan.furniture, ...newFurniture] }));
+    setActiveFloor(nextLevel);
+    toast.success(`Duplicated floor to Level ${nextLevel + 1}`);
+  }
 
   function addCatalogItem(sku: string) {
     const cat = CATALOG.find((c) => c.sku === sku);
@@ -161,10 +250,15 @@ export function EditorPage() {
 
   function addFloorLevel() {
     const nextLevel = plan.floors.length;
-    if (nextLevel > 3) return toast.error('Maximum 4 floors');
+    if (nextLevel >= MAX_FLOORS) return toast.error(`Maximum ${MAX_FLOORS} floors supported`);
+    if (nextLevel === 4) {
+      toast('Above 4 floors may run slower on integrated graphics. Consider Low/Medium graphics in Settings.', { icon: '⚡' });
+    }
+    const prev = plan.floors[plan.floors.length - 1];
+    const elevation = prev ? prev.elevation + prev.height : nextLevel * 3;
     setPlan({
       ...plan,
-      floors: [...plan.floors, { level: nextLevel, name: `Level ${nextLevel + 1}`, elevation: nextLevel * 3, height: 3 }],
+      floors: [...plan.floors, { level: nextLevel, name: `Level ${nextLevel + 1}`, elevation, height: prev?.height ?? 3 }],
     });
     setActiveFloor(nextLevel);
   }
@@ -192,7 +286,15 @@ export function EditorPage() {
             <button type="button" onClick={addFloorLevel} className="p-1.5 rounded-lg bg-white/5 text-mute hover:text-gold" title="Add floor">
               <Plus className="w-3.5 h-3.5" />
             </button>
+            <button type="button" onClick={duplicateActiveFloor} className="p-1.5 rounded-lg bg-white/5 text-mute hover:text-teal" title="Duplicate active floor">
+              <Copy className="w-3.5 h-3.5" />
+            </button>
           </div>
+          {floorOverlapCount > 0 && (
+            <Badge tone="danger">
+              <AlertTriangle className="w-3 h-3" /> {floorOverlapCount} overlap(s)
+            </Badge>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -276,6 +378,34 @@ export function EditorPage() {
             </Select>
           )}
 
+          {tool === 'label' && (
+            <Input label="Label Text" value={labelDraft} onChange={(e) => setLabelDraft(e.target.value)} placeholder="Type note, then click canvas" />
+          )}
+
+          {copiedRoom && (
+            <Button
+              size="sm"
+              variant="glass"
+              className="w-full"
+              icon={<Copy className="w-3.5 h-3.5 text-teal" />}
+              onClick={() => {
+                const b = bbox(copiedRoom.polygon);
+                const copy: Room = {
+                  ...copiedRoom,
+                  id: uid('room'),
+                  name: `${copiedRoom.name} Copy`,
+                  floor: activeFloor,
+                  polygon: rectPoly(b.minX + 0.5, b.minY + 0.5, b.w, b.h),
+                };
+                setPlan(syncWalls({ ...plan, rooms: [...plan.rooms, copy] }));
+                selectRoom(copy.id);
+                toast.success('Pasted room on current floor');
+              }}
+            >
+              Paste Room
+            </Button>
+          )}
+
           <div className="space-y-2 pt-2 border-t border-line text-xs">
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-mute">Snap Grid (0.25m)</span>
@@ -316,6 +446,7 @@ export function EditorPage() {
             activeFloor={activeFloor}
             tool={tool}
             roomType={roomType}
+            labelDraft={labelDraft}
             snapGrid={snapGrid}
             orthoLock={orthoLock}
             zoom={zoom}
@@ -328,6 +459,7 @@ export function EditorPage() {
             onSelectFurniture={selectFurniture}
             onUpdatePlan={setPlan}
             onZoomChange={setZoom}
+            onWarning={(msg) => toast(msg, { icon: '⚠️' })}
           />
           {catalogOpen && (
             <div className="border-t border-line glass p-3 max-h-48 overflow-y-auto">
@@ -362,9 +494,12 @@ export function EditorPage() {
             </p>
           </GlassCard>
 
-          {selectedRoom && (
+          {selectedRoom && selectedRoomBox && (
             <div className="space-y-3">
-              <h3 className="font-display text-sm font-semibold text-teal">Selected Room</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-semibold text-teal">Selected Room</h3>
+                <span className="text-[11px] font-mono text-gold">{formatArea(polygonArea(selectedRoom.polygon), units)}</span>
+              </div>
               <Input
                 label="Room Name"
                 value={selectedRoom.name}
@@ -372,6 +507,50 @@ export function EditorPage() {
                   setPlan({ ...plan, rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, name: e.target.value } : r)) })
                 }
               />
+              <div className="grid grid-cols-2 gap-2">
+                <Select
+                  label="Type"
+                  value={selectedRoom.type}
+                  onChange={(e) =>
+                    setPlan({ ...plan, rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, type: e.target.value as RoomType } : r)) })
+                  }
+                >
+                  {(['living', 'bedroom', 'kitchen', 'bathroom', 'dining', 'study', 'pooja', 'balcony', 'garage', 'utility', 'corridor'] as RoomType[]).map((rt) => (
+                    <option key={rt} value={rt}>{rt}</option>
+                  ))}
+                </Select>
+                <Select
+                  label="Floor"
+                  value={selectedRoom.floor}
+                  onChange={(e) => {
+                    const nextF = Number(e.target.value);
+                    setPlan(syncWalls({ ...plan, rooms: plan.rooms.map((r) => (r.id === selectedRoom.id ? { ...r, floor: nextF } : r)) }));
+                    setActiveFloor(nextF);
+                  }}
+                >
+                  {plan.floors.map((f) => (
+                    <option key={f.level} value={f.level}>{f.name}</option>
+                  ))}
+                </Select>
+                <Input
+                  label="Width (m)"
+                  type="number"
+                  step={0.25}
+                  min={1}
+                  max={40}
+                  value={Number(selectedRoomBox.w.toFixed(2))}
+                  onChange={(e) => resizeSelectedRoom(Number(e.target.value) || selectedRoomBox.w, selectedRoomBox.h)}
+                />
+                <Input
+                  label="Length (m)"
+                  type="number"
+                  step={0.25}
+                  min={1}
+                  max={40}
+                  value={Number(selectedRoomBox.h.toFixed(2))}
+                  onChange={(e) => resizeSelectedRoom(selectedRoomBox.w, Number(e.target.value) || selectedRoomBox.h)}
+                />
+              </div>
               <Select
                 label="Floor Material"
                 value={selectedRoom.materials.floor}
@@ -406,7 +585,28 @@ export function EditorPage() {
                   ))}
                 </div>
               </div>
-              <p className="text-xs text-mute">Area: {formatArea(polygonArea(selectedRoom.polygon), units)}</p>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <Button size="sm" variant="glass" onClick={() => { setCopiedRoom(selectedRoom); toast.success('Room copied'); }} icon={<Copy className="w-3.5 h-3.5" />}>
+                  Copy
+                </Button>
+                <Button size="sm" variant="glass" onClick={() => splitSelectedRoom('v')} icon={<Scissors className="w-3.5 h-3.5" />}>
+                  Split V
+                </Button>
+                <Button size="sm" variant="glass" onClick={() => splitSelectedRoom('h')} icon={<Scissors className="w-3.5 h-3.5 rotate-90" />}>
+                  Split H
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setPlan(syncWalls({ ...plan, rooms: plan.rooms.filter((r) => r.id !== selectedRoom.id) }));
+                    selectRoom(null);
+                  }}
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete
+                </Button>
+              </div>
             </div>
           )}
 
@@ -470,11 +670,83 @@ export function EditorPage() {
           )}
 
           {!selectedRoom && !selectedWall && !selectedFurniture && (
-            <div className="text-xs text-mute space-y-2">
-              <p className="font-medium text-foam">Quick Tips</p>
-              <p>• Use Select to drag furniture or click any room/wall to edit properties.</p>
-              <p>• Use Room or Wall tool to draw new spaces; walls & doors auto-connect.</p>
-              <p>• Click Generate 3D anytime for live 3D inspection.</p>
+            <div className="text-xs text-mute space-y-3">
+              <p className="font-semibold text-teal">Building Dimensions</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  label="Plot W (m)"
+                  type="number"
+                  step={0.5}
+                  min={4}
+                  max={100}
+                  value={Number(plan.plot.width.toFixed(1))}
+                  onChange={(e) => setPlan({ ...plan, plot: { ...plan.plot, width: Math.max(4, Number(e.target.value) || plan.plot.width) } })}
+                />
+                <Input
+                  label="Plot D (m)"
+                  type="number"
+                  step={0.5}
+                  min={4}
+                  max={100}
+                  value={Number(plan.plot.depth.toFixed(1))}
+                  onChange={(e) => setPlan({ ...plan, plot: { ...plan.plot, depth: Math.max(4, Number(e.target.value) || plan.plot.depth) } })}
+                />
+                <Input
+                  label="Ceiling H (m)"
+                  type="number"
+                  step={0.1}
+                  min={2.4}
+                  max={5.0}
+                  value={Number((plan.floors[0]?.height ?? 3).toFixed(1))}
+                  onChange={(e) => {
+                    const h = Math.max(2.4, Math.min(5.0, Number(e.target.value) || 3));
+                    let elev = 0;
+                    const nextFloors = plan.floors.map((f) => {
+                      const upd = { ...f, elevation: elev, height: h };
+                      elev += h;
+                      return upd;
+                    });
+                    const fMap = new Map(nextFloors.map((f) => [f.level, f]));
+                    setPlan({
+                      ...plan,
+                      floors: nextFloors,
+                      walls: plan.walls.map((w) => ({
+                        ...w,
+                        base: fMap.get(w.floor)?.elevation ?? w.base,
+                        height: w.kind === 'railing' ? w.height : h,
+                      })),
+                      furniture: plan.furniture.map((it) => ({ ...it, position: { ...it.position, y: fMap.get(it.floor)?.elevation ?? it.position.y } })),
+                    });
+                  }}
+                />
+                <Input
+                  label="Wall Thick (m)"
+                  type="number"
+                  step={0.02}
+                  min={0.1}
+                  max={0.45}
+                  value={Number((plan.walls.find((w) => w.roomIds.length < 2)?.thickness ?? 0.23).toFixed(2))}
+                  onChange={(e) => {
+                    const t = Math.max(0.1, Math.min(0.45, Number(e.target.value) || 0.23));
+                    setPlan({
+                      ...plan,
+                      walls: plan.walls.map((w) => ({ ...w, thickness: w.roomIds.length < 2 ? t : Math.max(0.08, Number((t * 0.56).toFixed(2))) })),
+                    });
+                  }}
+                />
+              </div>
+              <Select label="Orientation" value={plan.facing} onChange={(e) => setPlan({ ...plan, facing: e.target.value as Facing })}>
+                <option value="N">North</option>
+                <option value="E">East</option>
+                <option value="S">South</option>
+                <option value="W">West</option>
+              </Select>
+              <div className="pt-2 border-t border-line space-y-1">
+                <p className="font-medium text-foam">Quick Tips</p>
+                <p>• Drag selected room to move with alignment guides; drag its corner handle to resize.</p>
+                <p>• Use Select to edit room W/L, type, floor, paint, split, or copy.</p>
+                <p>• Click Generate 3D anytime for live synchronized 3D.</p>
+              </div>
             </div>
           )}
         </aside>
