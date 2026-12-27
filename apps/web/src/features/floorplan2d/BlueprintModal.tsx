@@ -94,7 +94,7 @@ export function BlueprintModal({
       }>('/api/v1/ai/parse-blueprint', {
         method: 'POST',
         body: fd,
-        timeoutMs: 45_000,
+        timeoutMs: 50_000,
       });
       setSource(res.source);
       setWarnings(res.warnings ?? []);

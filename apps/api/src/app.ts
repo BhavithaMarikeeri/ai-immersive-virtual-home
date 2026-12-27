@@ -1,3 +1,5 @@
+import path from 'node:path';
+import multer from 'multer';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -5,8 +7,6 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
-import multer from 'multer';
-import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import swaggerUi from 'swagger-ui-express';
 import {
@@ -27,7 +27,6 @@ import {
   projectPatchSchema,
   registerSchema,
   resetSchema,
-  aiRectSchema,
   type CatalogItem,
   type PlanDocument,
   type ProjectRecord,
@@ -39,7 +38,17 @@ import { config, resolveFromApi } from './config';
 import { store, type Store } from './db';
 import { HttpError, errorHandler, requestId } from './http';
 import { clearAuthCookies, hashPassword, randomToken, readToken, setAuthCookies, sha256, signAccess, signRefresh, verifyPassword } from './auth';
-import { aiAccessibility, aiAnalyse, aiChat, aiFurnish, aiGenerateFromPrompt, aiGeneratePlan, aiPalette, aiParseBlueprint, offlineBadge } from './ai';
+import {
+  aiAccessibility,
+  aiAnalyse,
+  aiChat,
+  aiFurnish,
+  aiGenerateFromPrompt,
+  aiGeneratePlan,
+  aiPalette,
+  aiParseBlueprint,
+  offlineBadge,
+} from './ai';
 import { buildDesignPdf } from './pdf';
 import { openApi } from './swagger';
 import { log } from './log';
@@ -153,19 +162,21 @@ export function createApp(db: Store = store) {
     app.use('/api/v1/auth', authLimit);
     app.use('/api/v1/ai', aiLimit);
   }
+ const uploadDir = resolveFromApi('uploads');
+mkdirSync(uploadDir, { recursive: true });
 
-  const uploadDir = resolveFromApi('uploads');
-  mkdirSync(uploadDir, { recursive: true });
-  const upload = multer({
-    dest: uploadDir,
-    limits: { fileSize: 10 * 1024 * 1024 },
-    fileFilter: (_req, file, cb) => {
-      const ok = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(file.mimetype);
-      if (ok) cb(null, true);
-      else cb(new HttpError(400, 'Unsupported file type', 'UPLOAD'));
-    },
-  });
-  app.use('/uploads', express.static(uploadDir));
+const upload = multer({
+  dest: uploadDir,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(file.mimetype);
+
+    if (ok) cb(null, true);
+    else cb(new HttpError(400, 'Unsupported file type', 'UPLOAD'));
+  },
+});
+
+app.use('/uploads', express.static(uploadDir));
 
   app.get('/api/health', (_req, res) => {
     const aiOffline = offlineBadge();
@@ -194,7 +205,42 @@ export function createApp(db: Store = store) {
     }
     next();
   });
+  router.post('/ai/parse-blueprint', upload.single('image'), async (req, res, next) => {
+    try {
+      const file = req.file;
 
+      if (!file) {
+        throw new HttpError(400, 'Blueprint file is required', 'UPLOAD');
+      }
+
+      const imageUrl = `/uploads/${path.basename(file.path)}`;
+
+      // PDF files need page rendering before they can be analyzed.
+      if (file.mimetype === 'application/pdf') {
+        res.json({
+          source: 'none',
+          extraction: null,
+          warnings: [
+            'PDF extraction is not currently supported. Please export the blueprint page as PNG or JPG and upload it again.',
+          ],
+          imageUrl,
+        });
+        return;
+      }
+
+      const { readFile } = await import('node:fs/promises');
+      const buffer = await readFile(file.path);
+
+      const result = await aiParseBlueprint(buffer, file.mimetype);
+
+      res.json({
+        ...result,
+        imageUrl,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
   async function userFrom(req: Request): Promise<UserRow | null> {
     const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '');
     const token = bearer || req.cookies?.access_token;
@@ -612,179 +658,6 @@ export function createApp(db: Store = store) {
       res.json({ ...result, offline: result.source === 'offline' || !config.groqKey?.trim() });
     } catch (err) { next(err); }
   });
-
-
-  router.post('/ai/parse-blueprint', upload.single('image'), async (req, res, next) => {
-    try {
-      if (!req.file) throw new HttpError(400, 'Blueprint file required', 'UPLOAD');
-      const imageUrl = `/uploads/${path.basename(req.file.path)}`;
-      if (req.file.mimetype === 'application/pdf') {
-        res.json({
-          source: 'none',
-          extraction: null,
-          warnings: [
-            'PDF blueprint files cannot be sent directly to Vision AI without page rendering. Please export the floor plan page(s) as PNG or JPG and upload again.',
-          ],
-          imageUrl,
-        });
-        return;
-      }
-      let buffer: Buffer | null = null;
-      try {
-        const sharp = (await import('sharp')).default;
-        buffer = await sharp(req.file.path).rotate().resize({ width: 1600, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-      } catch (err) {
-        log.warn({ err }, 'sharp preprocess failed, trying raw file');
-        const { readFileSync } = await import('node:fs');
-        buffer = readFileSync(req.file.path);
-      }
-      const parsed = await aiParseBlueprint(buffer, 'image/jpeg');
-      res.json({ ...parsed, imageUrl });
-    } catch (err) { next(err); }
-  });
-router.post('/ai/parse-blueprint', upload.single('image'), async (req, res, next) => {
-  try {
-    if (!req.file) {
-      throw new HttpError(400, 'Image required', 'UPLOAD');
-    }
-
-    if (!config.groqKey) {
-      throw new HttpError(503, 'Groq Vision is not configured', 'AI_UNAVAILABLE');
-    }
-
-    const sharp = (await import('sharp')).default;
-
-    const buffer = await sharp(req.file.path)
-      .rotate()
-      .resize({ width: 1600, withoutEnlargement: true })
-      .jpeg({ quality: 85 })
-      .toBuffer();
-
-    const Groq = (await import('groq-sdk')).default;
-    const client = new Groq({ apiKey: config.groqKey });
-
-    const b64 = buffer.toString('base64');
-
-    const completion = await client.chat.completions.create({
-      model: config.groqVision,
-      temperature: 0.1,
-      max_tokens: 3000,
-      response_format: { type: 'json_object' },
-      messages: [
-        {
-          role: 'system',
-          content: `You are an expert architectural floor-plan extraction system.
-Analyze uploaded architectural drawings carefully.
-Return strict JSON only. Never invent rooms or dimensions.
-Support buildings with 1, 2, 3, or 4 floors.`,
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `
-Extract ALL visible floors from this blueprint.
-
-Return JSON in exactly this structure:
-{
-  "floors": 2,
-  "rooms": [
-    {
-      "type": "bedroom",
-      "name": "Bedroom 1",
-      "x": 0,
-      "y": 0,
-      "w": 4,
-      "h": 3.5,
-      "floor": 1
-    }
-  ]
-}
-
-RULES:
-1. Detect between 1 and 4 floors.
-2. Ground floor = floor 1.
-3. First floor = floor 2.
-4. Second floor = floor 3.
-5. Third floor = floor 4.
-6. Extract rooms from EVERY visible floor, not just the first.
-7. Keep each floor's room coordinates independent.
-8. Coordinates and dimensions must be in meters.
-9. x and y represent the room's top-left position.
-10. w and h must be positive.
-11. Use only these room types:
-living, bedroom, kitchen, bathroom, dining, study,
-pooja, balcony, garage, utility, corridor, porch.
-12. Preserve visible room labels as names.
-13. Do not duplicate rooms across floors.
-14. Do not invent missing rooms.
-15. If a dimension is unclear, estimate cautiously.
-16. The floors field must equal the number of detected floors.
-17. Every room must have a floor number from 1 to 4.
-              `,
-            },
-            {
-              type: 'image_url',
-              image_url: {
-                url: `data:image/jpeg;base64,${b64}`,
-              },
-            },
-          ],
-        },
-      ],
-    });
-
-    const raw = completion.choices[0]?.message?.content;
-
-    if (!raw) {
-      throw new HttpError(422, 'Groq returned an empty blueprint result', 'AI_PARSE');
-    }
-
-    let decoded: unknown;
-
-    try {
-      decoded = JSON.parse(raw);
-    } catch {
-      throw new HttpError(422, 'Groq returned invalid JSON', 'AI_PARSE');
-    }
-
-    const checked = aiRectSchema.safeParse(decoded);
-
-    if (!checked.success) {
-      log.warn({ issues: checked.error.issues }, 'Blueprint extraction validation failed');
-      throw new HttpError(422, 'Could not extract valid room data. Try a clearer blueprint image.', 'AI_PARSE');
-    }
-
-    const maxFloor = Math.max(
-      ...checked.data.rooms.map((room) => room.floor ?? 1),
-    );
-
-    const floorCount = checked.data.floors ?? maxFloor;
-
-    if (
-      floorCount < 1 ||
-      floorCount > 4 ||
-      checked.data.rooms.some((room) => (room.floor ?? 1) > floorCount)
-    ) {
-      throw new HttpError(422, 'Invalid floor assignments in blueprint', 'AI_PARSE');
-    }
-
-    res.json({
-      source: 'groq',
-      raw: JSON.stringify({
-        floors: floorCount,
-        rooms: checked.data.rooms,
-      }),
-      imageUrl: `/uploads/${path.basename(req.file.path)}`,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-
-
   router.post('/simulations/sun', async (req, res, next) => {
     try {
       const plan = req.body?.plan as PlanDocument;

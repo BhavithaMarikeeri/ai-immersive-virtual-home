@@ -326,7 +326,11 @@ export async function aiParseBlueprint(buffer: Buffer, mimeType = 'image/jpeg'):
     };
   }
   const Groq = (await import('groq-sdk')).default;
-  const client = new Groq({ apiKey: config.groqKey });
+  const client = new Groq({
+  apiKey: config.groqKey,
+  timeout: 38_000,
+  maxRetries: 0,
+});
   const b64 = buffer.toString('base64');
   const models = Array.from(new Set([config.groqVision, config.groqVisionFallback].filter(Boolean)));
   const errors: string[] = [];
@@ -362,10 +366,19 @@ export async function aiParseBlueprint(buffer: Buffer, mimeType = 'image/jpeg'):
       }
       errors.push(`${model}: schema validation failed (${checked.error.issues[0]?.path.join('.') ?? 'root'})`);
     } catch (err) {
-      const status = groqHttpStatus(err);
-      errors.push(describeVisionError(model, err));
-      // Invalid payloads and credentials affect every model, so do not obscure them with retries.
-      if (status === 400 || status === 401) break;
+       const status = groqHttpStatus(err);
+errors.push(describeVisionError(model, err));
+
+const errorName =
+  err instanceof Error ? err.name : '';
+
+const isTimeout = /timeout/i.test(errorName);
+
+// Rate limits and timeouts are unlikely to improve by
+// immediately sending another request to the same account.
+if (status === 400 || status === 401 || status === 429 || isTimeout) {
+  break;
+}
     }
   }
 
