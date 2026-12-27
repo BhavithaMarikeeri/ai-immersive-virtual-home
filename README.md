@@ -63,3 +63,4 @@ npm run dev
 4. **1:55–2:35 (Immersive Walkthrough)**: Click **Walk Inside** (`/walkthrough`), walk through doors (`E`), press `B` to change wall paint live from inside the room, toggle **Guided Tour** for EN/KN narration, and show Minimap + Touch/Stereo modes.
 5. **2:35–3:00 (Sun, Compare & Kannada PDF)**: Open **Analyse** (`/analysis`) to play the sun slider and inspect INR costs, preview **What-If Compare** (`/compare`), then visit **Reports** (`/reports`) and export the bilingual **EN + ಕನ್ನಡ PDF** + **GLB/DXF**.
 deployed link:https://ai-immersive-virtual-home.vercel.app?utm_source=chatgpt.com
+deployed link:https://ai-immersive-virtual-home.vercel.app
